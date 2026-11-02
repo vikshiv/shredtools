@@ -28,10 +28,10 @@ def test_unknown_command(runner: ShredtoolsRunner):
 
 
 def test_command_help(runner: ShredtoolsRunner):
-    for cmd in ("subset", "extract", "index", "sort", "filter", "stats", "shred", "enhance", "fasta"):
+    for cmd in ("subset", "extract", "index", "sort", "filter", "stats", "shred", "enhance", "fasta", "viz"):
         result = runner.run(cmd, "-h")
         assert result.returncode == 0
-        assert "usage:" in result.stdout
+        assert "usage:" in result.stdout.lower() or "Usage:" in result.stdout
 
 
 def test_broken_pipe_exits_cleanly(runner: ShredtoolsRunner, bac_sorted, bac_multi_index, bac_paths):

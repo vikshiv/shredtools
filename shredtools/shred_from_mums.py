@@ -216,6 +216,10 @@ def shred_bed(args, shredded_mums, contig_names, seq_lengths_multi):
                     )
 
 
+# TODO: refactor plot_shreds to call shredtools.viz helpers
+# (make_synteny_figure + add_interval_overlays(..., connected=True)).
+
+
 def plot(genome_lengths, polygons, colors, centering, size=None, genomes=None, filename=None):
     fig, ax = plt.subplots()
     max_length = max(genome_lengths)

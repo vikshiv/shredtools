@@ -207,6 +207,10 @@ def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, ot
     if output_prefix is not None:
         bed_file.close()
 
+# TODO: refactor plot_extract / plot_full_synteny to call shredtools.viz helpers
+# (make_synteny_figure + add_interval_overlays) once extract --plot axis-label work settles.
+
+
 def plot(genome_lengths, polygons, colors, centering, xlims = None, size=None, genomes=None):
     fig, ax = plt.subplots()
     max_length = max(genome_lengths)
