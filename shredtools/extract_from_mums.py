@@ -7,6 +7,7 @@ import mumemto.utils as mutils
 import mumemto.viz_mums
 from matplotlib import pyplot as plt
 from matplotlib.collections import PolyCollection
+from matplotlib.ticker import FuncFormatter
 from tqdm.auto import tqdm
 from bisect import bisect_left, bisect_right
 
@@ -192,21 +193,60 @@ def plot(genome_lengths, polygons, colors, centering, xlims = None, size=None, g
     return fig, ax
 
 
-def plot_extract(args, coords, mums, mum_bounds, other_coords, seq_idx, sequences, seq_lengths):
+def query_window_contig_local(other_coords, seq_idx, sequences, contig_names, seq_lengths_multi):
+    """Contig name and contig-local start of the extracted query window."""
+    q_row = sequences.index(seq_idx)
+    contig, (local0, _) = sutils.convert_global_to_local_coords(
+        other_coords[q_row][0],
+        other_coords[q_row][1],
+        contig_names[seq_idx],
+        seq_lengths_multi[seq_idx],
+    )
+    return contig, int(local0)
+
+
+def contig_local_tick_formatter(local0):
+    """Map window-relative plot x to query contig-local coordinate labels."""
+    local0 = int(local0)
+    return FuncFormatter(lambda x, _pos: f"{int(round(x)) + local0}")
+
+
+def plot_extract(
+    args,
+    coords,
+    mums,
+    mum_bounds,
+    other_coords,
+    seq_idx,
+    sequences,
+    seq_lengths,
+    contig_names,
+    seq_lengths_multi,
+):
     offsets = np.array(other_coords)
     plot_mums = mutils.MUMdata.from_arrays(
         mums.lengths[mum_bounds[0]:mum_bounds[1] + 1].copy(), 
         mums.starts[mum_bounds[0]:mum_bounds[1] + 1, sequences].copy(), 
         mums.strands[mum_bounds[0]:mum_bounds[1] + 1, sequences].copy()
     )
+    # Geometry stays window-relative (x runs 0…width); labels add contig-local offset.
     plot_mums.starts -= offsets[:,0]
     start, end = np.array(coords) - offsets[seq_idx,0]
+    xmax = max(x[1] - x[0] for x in other_coords)
     centering= [0] * len(sequences)
     poly, colors = mumemto.viz_mums.get_mum_polygons(plot_mums, centering, inv_color='green')
-    fig, ax = plot(np.array(seq_lengths)[sequences], poly, colors, centering, xlims=(0, max([x[1] - x[0] for x in other_coords])), size=(10,5))
+    fig, ax = plot(np.array(seq_lengths)[sequences], poly, colors, centering, xlims=(0, xmax), size=(10,5))
     ax.plot([start, start], [seq_idx - 0.5, seq_idx + 0.5], color='red', linestyle='--', linewidth=1)
     ax.plot([end, end], [seq_idx - 0.5, seq_idx + 0.5], color='red', linestyle='--', linewidth=1)
-    
+
+    contig, local0 = query_window_contig_local(
+        other_coords, seq_idx, sequences, contig_names, seq_lengths_multi
+    )
+    ax.xaxis.set_major_formatter(contig_local_tick_formatter(local0))
+    ax.set_xlabel(f"{contig} position")
+    tick_xs = sorted({0.0, float(start), float(end), float(xmax)})
+    ax.set_xticks(tick_xs)
+
     # print('saving plot to', os.path.join(args.output, 'extract_synteny.pdf'), file=sys.stderr)
     fig.savefig(args.output + '_extract_synteny.pdf')
 
@@ -260,7 +300,18 @@ def main(args=None):
         if args.plot:
             if not args.lens:
                 raise ValueError("--lengths-file is required when --plot is specified")
-            plot_extract(args, coords, mums, mum_bounds, other_coords, args.seq_idx, args.sequences, seq_lengths)
+            plot_extract(
+                args,
+                coords,
+                mums,
+                mum_bounds,
+                other_coords,
+                args.seq_idx,
+                args.sequences,
+                seq_lengths,
+                contig_names,
+                seq_lengths_multi,
+            )
         if args.plot_full:
             plot_full_synteny(args, coords, mums, mum_bounds, other_coords, args.seq_idx, args.sequences, seq_lengths)
         extract_bed(args.output, lens_path, contig_names, seq_lengths_multi, other_coords, args.sequences)

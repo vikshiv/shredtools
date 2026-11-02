@@ -5,7 +5,11 @@ from __future__ import annotations
 import pytest
 
 from shredtools import utils as sutils
-from shredtools.extract_from_mums import get_mum_ranges_flanks
+from shredtools.extract_from_mums import (
+    contig_local_tick_formatter,
+    get_mum_ranges_flanks,
+    query_window_contig_local,
+)
 from tests.conftest import ShredtoolsRunner
 
 BAC_REGION = "GCF_000009045.1_ASM904v1_genomic.fna:100000-200000"
@@ -141,6 +145,27 @@ def test_extract_plot_requires_output(
     )
     assert result.returncode == 1
     assert "Output prefix required" in result.stderr
+
+
+def test_contig_local_tick_formatter_maps_zero_to_local0():
+    fmt = contig_local_tick_formatter(100)
+    assert fmt.func(0, None) == "100"
+    assert fmt.func(50, None) == "150"
+    assert fmt.func(200.4, None) == "300"
+
+
+def test_query_window_contig_local():
+    # Two contigs on seq 0: chr1 (len 1000), chr2 (len 500). Global 1040 == chr2:40.
+    contig_names = [["chr1", "chr2"], ["other"]]
+    seq_lengths_multi = [[1000, 500], [200]]
+    other_coords = [(1040, 1340), (0, 100)]
+    contig, local0 = query_window_contig_local(
+        other_coords, 0, [0, 1], contig_names, seq_lengths_multi
+    )
+    assert contig == "chr2"
+    assert local0 == 40
+    assert contig_local_tick_formatter(local0).func(0, None) == "40"
+    assert contig_local_tick_formatter(local0).func(100, None) == "140"
 
 
 @pytest.mark.slow
