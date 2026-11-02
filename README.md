@@ -198,7 +198,7 @@ shredtools extract https://genome-idx.s3.amazonaws.com/mumemto/hprc/hprcv2_enhan
 
 Expected output: `brca1.bed` — one BED line per assembly (`contig start end path`); stderr may report left/right margins.
 
-When the query interval does not align exactly to MUM boundaries, `extract` prints `left margin` and/or `right margin` on stderr (distance in bp from the query edge to the enclosing MUM). This serves as a guide for the bounding region around the extracted regions.
+When the query interval does not align exactly to MUM boundaries, `extract` prints `left margin` and/or `right margin` on stderr (distance in bp from the query edge to the enclosing MUM). This serves as a guide for the bounding region around the extracted regions. By default anchors are the nearest MUMs *outside* the query (margins ≥ 0). Pass `--internal` to anchor on the nearest MUMs fully inside the query instead; margins are then ≤ 0 (how far the internal anchors sit inward from the query edges).
 
 **BED output format**
 

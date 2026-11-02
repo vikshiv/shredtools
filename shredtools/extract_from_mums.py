@@ -24,6 +24,11 @@ def parse_arguments(args=None):
     parser.add_argument("--sequences", '-x', type=int, nargs='*', default=None, help="One or more sequence indices to output BED for. By default, all sequences are included.")
     parser.add_argument('--lengths','-l', dest='lens', help='Path or URL to lengths file (default: <stem>.lengths)')
     parser.add_argument('--bumblbi','-b', dest='bi', help='Path or URL to bumbl index (default: <mum_file>.bi)')
+    parser.add_argument(
+        "--internal",
+        action="store_true",
+        help="Anchor extract on nearest MUMs inside the query region (margins ≤ 0) instead of outward flanks.",
+    )
     
     args = parser.parse_args(args)
     args.bi, args.lens = sutils.resolve_bumbl_sidecars(args.mum_file, args.bi, args.lens)
@@ -60,6 +65,46 @@ def find_target_region(coll_mums, coords, seq_idx, sequences):
     print(f"left margin: {left_margin}", file=sys.stderr)
     print(f"right margin: {right_margin}", file=sys.stderr)
     other_coords = [(starts[mum_bounds[0], i] + left_offset, starts[mum_bounds[1], i] + right_offset) for i in sequences]
+    return mum_bounds, other_coords
+
+def find_target_region_internal(coll_mums, coords, seq_idx, sequences):
+    """Nearest MUMs fully inside ``coords``; margins are ≤ 0 when anchors sit inside the query."""
+    starts = coll_mums.starts
+    query_start, query_end = coords
+    seq_starts = starts[:, seq_idx]
+    inclusive_ends = seq_starts + coll_mums.lengths - 1
+
+    # first MUM with start >= query_start; last MUM with inclusive end <= query_end
+    left_mum_idx = bisect_left(seq_starts, query_start)
+    right_mum_idx = bisect_right(inclusive_ends, query_end) - 1
+
+    if (
+        left_mum_idx >= len(seq_starts)
+        or right_mum_idx < 0
+        or left_mum_idx > right_mum_idx
+    ):
+        print(
+            f"No internal MUMs found for region spanning {query_start}-{query_end}.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    mum_bounds = (left_mum_idx, right_mum_idx)
+    left_mum, right_mum = coll_mums[mum_bounds[0]], coll_mums[mum_bounds[1]]
+    # sanity: anchors lie inside the inclusive query (do not reuse outside assert)
+    assert left_mum.starts[seq_idx] >= query_start
+    assert right_mum.starts[seq_idx] + right_mum.length - 1 <= query_end
+
+    left_offset = 0
+    right_offset = int(right_mum.length) - 1
+    left_margin = query_start - int(left_mum.starts[seq_idx])
+    right_margin = int(right_mum.starts[seq_idx] + right_mum.length - 1) - query_end
+    print(f"left margin: {left_margin}", file=sys.stderr)
+    print(f"right margin: {right_margin}", file=sys.stderr)
+    other_coords = [
+        (starts[mum_bounds[0], i] + left_offset, starts[mum_bounds[1], i] + right_offset)
+        for i in sequences
+    ]
     return mum_bounds, other_coords
 
 def get_mum_ranges_flanks(index, coords):
@@ -285,7 +330,10 @@ def main(args=None):
             args.sequences = list(range(NUM_SEQS))
         coords = sutils.convert_local_to_global_coords(args.range, contig_names[args.seq_idx], seq_lengths_multi[args.seq_idx])
         idx = sutils.parse_index(args.bi, seq_idx=args.seq_idx)
-        ranges = get_mum_ranges_flanks(idx, coords)
+        if args.internal:
+            ranges = sutils.get_mum_ranges_region(idx, coords)
+        else:
+            ranges = get_mum_ranges_flanks(idx, coords)
         if ranges is None:
             print(
                 f"No bounding MUMs found for region {args.range}.",
@@ -296,7 +344,14 @@ def main(args=None):
         mums = sutils.parse_bumbl_range(args.mum_file, ranges)
         mums.sort(args.seq_idx)
 
-        mum_bounds, other_coords = find_target_region(mums, coords, args.seq_idx, args.sequences)
+        if args.internal:
+            mum_bounds, other_coords = find_target_region_internal(
+                mums, coords, args.seq_idx, args.sequences
+            )
+        else:
+            mum_bounds, other_coords = find_target_region(
+                mums, coords, args.seq_idx, args.sequences
+            )
         if args.plot:
             if not args.lens:
                 raise ValueError("--lengths-file is required when --plot is specified")
