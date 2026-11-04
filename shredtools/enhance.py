@@ -492,7 +492,7 @@ def main(args=None):
 
     combined.sort(ref_col=0, copy=False)
     if args.output.endswith(".bumbl"):
-        combined.write_bumbl(args.output)
+        combined.write_bums(args.output)
     elif args.output.endswith(".mums"):
         combined.write_mums(args.output)
     print(f"wrote enhanced MUMs to {args.output}", file=sys.stderr)
