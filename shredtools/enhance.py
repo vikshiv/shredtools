@@ -415,6 +415,19 @@ def _worker_one(task):
     return enhance_gap(payloads, ctx["min_match_len"], no_partial=ctx["no_partial"])
 
 
+def merge_mumdatas(parts):
+    """One-shot concatenate of MUMdata pieces (avoids quadratic ``__add__`` loop)."""
+    parts = [p for p in parts if p is not None and len(p) > 0]
+    if not parts:
+        raise ValueError("merge_mumdatas: no non-empty MUMdata parts")
+    if len(parts) == 1:
+        return parts[0].copy()
+    lengths = np.concatenate([p.lengths for p in parts])
+    starts = np.vstack([p.starts for p in parts])
+    strands = np.vstack([p.strands for p in parts])
+    return mutils.MUMdata.from_arrays(lengths, starts, strands)
+
+
 def main(args=None):
     args = parse_arguments(args)
 
@@ -473,11 +486,9 @@ def main(args=None):
             )
         )
 
-    combined = mums.copy()
-    for em in enhanced_mums:
-        if em is None or len(em) == 0:
-            continue
-        combined = combined + em
+    print("merging enhanced MUMs...", file=sys.stderr)
+    combined = merge_mumdatas([mums] + enhanced_mums)
+    print(f"total MUMs after merge: {len(combined)}", file=sys.stderr)
 
     combined.sort(ref_col=0, copy=False)
     if args.output.endswith(".bumbl"):
