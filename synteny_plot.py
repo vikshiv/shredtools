@@ -114,7 +114,18 @@ def plot_extract_polygons(
     x_max = max(int(b) - int(a) for a, b in oc_sub)
     n_rows = len(seq_list)
     height = max(5.0, 0.12 * n_rows)
-    genome_lengths = [int(seq_lengths[s]) for s in seq_list]
+    # Outside: full-genome baselines clipped by extract xlim.
+    # Internal (query markers outside [0, x_max]): query row spans the full
+    # requested region; other rows use extract-window length.
+    internal_view = start < 0 or end > x_max
+    if internal_view:
+        genome_lengths = [max(1, x_max) for _ in seq_list]
+        genome_lengths[ref_row] = max(1, end - start)
+        centering[ref_row] = start
+        x0, x1 = min(0, start), max(x_max, end)
+    else:
+        genome_lengths = [int(seq_lengths[s]) for s in seq_list]
+        x0, x1 = 0, x_max
     labels = list(genome_labels) if genome_labels else None
 
     fig, ax = plot(
@@ -122,7 +133,7 @@ def plot_extract_polygons(
         polygons,
         colors,
         centering,
-        xlims=(0, x_max),
+        xlims=(x0, x1),
         size=(10, height),
         genomes=labels,
         dark=dark,

@@ -729,3 +729,22 @@ async def get_mum_ranges_flanks(index, coords):
         ranges = left_ranges + right_ranges
 
     return ranges, (left_bin, right_bin), (bin_start, bin_end)
+
+
+async def get_mum_ranges_region(index, coords):
+    """
+    Row ranges for every bin overlapping ``coords`` (shredtools ``utils.get_mum_ranges_region``).
+
+    ``coords`` is ``(start, end)`` with inclusive global end.
+    Returns ``None`` if bins are out of range, else
+    ``(ranges, (bin_start, bin_end))`` where ``ranges`` is a list of
+    ``(mum_start, mum_end)`` half-open row intervals.
+    """
+    s, e = int(coords[0]), int(coords[1])
+    bin_start = index.coord_to_bin(s)
+    bin_end = index.coord_to_bin(e)
+    max_bin = int(index.max_bin)
+    if bin_start > max_bin or bin_end > max_bin:
+        return None
+    ranges = await index.get_bins((bin_start, bin_end))
+    return ranges, (int(bin_start), int(bin_end))

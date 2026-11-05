@@ -2,7 +2,7 @@
 import base64
 import json
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 
 import bumbl_index_utils as sutils
 
@@ -338,6 +338,80 @@ def compute_margins(coll_mums, coords, seq_idx, right_key=None):
     return int(left_margin), int(right_margin)
 
 
+def find_target_region_internal(coll_mums, coords, seq_idx, sequences):
+    """
+    Nearest MUMs fully inside ``coords`` (shredtools ``find_target_region_internal``).
+    Margins are ≤ 0 when anchors sit inside the query.
+    """
+    n = int(coll_mums.num_mums)
+    if n <= 0:
+        raise ValueError("No MUMs loaded for this query (empty range slice).")
+    query_start, query_end = int(coords[0]), int(coords[1])
+    starts_col = coll_mums.starts_col(seq_idx)
+    inclusive_ends = [
+        starts_col[i] + int(coll_mums.lengths[i]) - 1 for i in range(n)
+    ]
+
+    left_mum_idx = bisect_left(starts_col, query_start)
+    right_mum_idx = bisect_right(inclusive_ends, query_end) - 1
+
+    if (
+        left_mum_idx >= n
+        or right_mum_idx < 0
+        or left_mum_idx > right_mum_idx
+    ):
+        raise ValueError(
+            f"No internal MUMs found for region spanning {query_start}-{query_end}."
+        )
+
+    mum_bounds = (left_mum_idx, right_mum_idx)
+    left_mum, right_mum = coll_mums[mum_bounds[0]], coll_mums[mum_bounds[1]]
+    if not (
+        left_mum.starts[seq_idx] >= query_start
+        and right_mum.starts[seq_idx] + right_mum.length - 1 <= query_end
+    ):
+        raise ValueError(
+            f"No internal MUMs found for region spanning {query_start}-{query_end}."
+        )
+
+    left_offset = 0
+    right_offset = int(right_mum.length) - 1
+    other_coords = [
+        (
+            coll_mums.start(mum_bounds[0], i) + left_offset,
+            coll_mums.start(mum_bounds[1], i) + right_offset,
+        )
+        for i in sequences
+    ]
+    return mum_bounds, other_coords
+
+
+def compute_margins_internal(coll_mums, coords, seq_idx):
+    """Internal-anchor margins (≤ 0); matches ``extract_from_mums`` --internal stderr."""
+    n = int(coll_mums.num_mums)
+    if n <= 0:
+        raise ValueError("No MUMs loaded for this query (empty range slice).")
+    query_start, query_end = int(coords[0]), int(coords[1])
+    starts_col = coll_mums.starts_col(seq_idx)
+    inclusive_ends = [
+        starts_col[i] + int(coll_mums.lengths[i]) - 1 for i in range(n)
+    ]
+    left_mum_idx = bisect_left(starts_col, query_start)
+    right_mum_idx = bisect_right(inclusive_ends, query_end) - 1
+    if (
+        left_mum_idx >= n
+        or right_mum_idx < 0
+        or left_mum_idx > right_mum_idx
+    ):
+        raise ValueError(
+            f"No internal MUMs found for region spanning {query_start}-{query_end}."
+        )
+    left_mum, right_mum = coll_mums[left_mum_idx], coll_mums[right_mum_idx]
+    left_margin = query_start - int(left_mum.starts[seq_idx])
+    right_margin = int(right_mum.starts[seq_idx] + right_mum.length - 1) - query_end
+    return int(left_margin), int(right_margin)
+
+
 def _bracket_ok(mums, coords, seq_idx, right_key):
     """
     Return (left_ok, right_ok) indicating whether this MUM slice contains
@@ -409,6 +483,41 @@ async def _get_mums_expanding(idx, coords, seq_idx, max_steps: int = 8):
                 more = await idx.get_bins(right_bin)
                 ranges = ranges + more
         steps += 1
+
+
+async def _get_mums_internal(idx, coords, seq_idx):
+    """
+    Fetch all MUMs in bins overlapping ``coords`` and sort by query column.
+
+    Returns
+    -------
+    (mums, right_key), ranges, (bin_start, bin_end)
+        On success.
+    None, [], (bin_start, bin_end)
+        When no usable region bins / empty slice.
+    """
+    s, e = int(coords[0]), int(coords[1])
+    bin_start = idx.coord_to_bin(s)
+    bin_end = idx.coord_to_bin(e)
+
+    got = await sutils.get_mum_ranges_region(idx, (s, e))
+    if got is None:
+        return None, [], (bin_start, bin_end)
+
+    ranges, (left_bin, right_bin) = got
+    if not ranges:
+        return None, [], (int(left_bin), int(right_bin))
+
+    mums = await sutils.parse_bumbl_range(_active_bumbl(), ranges)
+    mums = sutils.sort_mums_by_seq_column(mums, seq_idx)
+    if int(mums.num_mums) <= 0:
+        return None, [], (int(left_bin), int(right_bin))
+
+    starts_col = mums.starts_col(seq_idx)
+    right_key = [
+        starts_col[i] + int(mums.lengths[i]) for i in range(int(mums.num_mums))
+    ]
+    return (mums, right_key), ranges, (int(left_bin), int(right_bin))
 
 
 def describe_ui() -> str:
@@ -573,6 +682,8 @@ def _run_error_message(exc: BaseException) -> str:
     """User-facing message for expected extract failures (no Pyodide traceback)."""
     msg = exc.args[0] if exc.args else str(exc)
     s = str(msg)
+    if "No internal MUMs" in s:
+        return "No multi-MUMs were found fully inside this interval."
     if "No bounding MUMs" in s:
         return "No flanking multi-MUMs were found for this interval."
     if "Selected-genome region spans multiple contigs" in s:
@@ -585,15 +696,87 @@ def _run_error_message(exc: BaseException) -> str:
     return s
 
 
+def _selected_genome_local_bounds(
+    other_coords, sequences, seq_idx, contig_names, seq_lengths_multi
+):
+    """
+    Contig-local bounds for the query genome.
+    Raises ValueError if the extract window spans multiple contigs on seq_idx
+    (typical when outside flanks sit on neighboring contigs).
+    """
+    try:
+        self_i = sequences.index(seq_idx)
+    except ValueError:
+        self_i = 0
+    b0, b1 = other_coords[self_i]
+    try:
+        contig, rel = sutils.convert_global_to_local_coords(
+            b0, b1, contig_names[seq_idx], seq_lengths_multi[seq_idx]
+        )
+    except AssertionError as e:
+        msg = e.args[0] if e.args else str(e)
+        raise ValueError(
+            f"Selected-genome region spans multiple contigs: {msg}"
+        ) from None
+    return contig, rel
+
+
+def _build_extract_rows(
+    other_coords, sequences, contig_names, seq_lengths_multi, assembly_labels
+):
+    rows = []
+    unavailable = []
+    span_re = re.compile(
+        r"start and end coords are in different contigs:\s+(.+?)\s+and\s+(.+)$"
+    )
+    for i, seq in enumerate(sequences):
+        try:
+            name, rel_offsets = sutils.convert_global_to_local_coords(
+                other_coords[i][0],
+                other_coords[i][1],
+                contig_names[int(seq)],
+                seq_lengths_multi[int(seq)],
+            )
+        except AssertionError as e:
+            msg = e.args[0] if e.args else str(e)
+            m = span_re.search(str(msg))
+            c1, c2 = (m.group(1), m.group(2)) if m else ("", "")
+            label = _genome_label_for(int(seq), contig_names, assembly_labels)
+            unavailable.append(
+                {
+                    "seq_idx": int(seq),
+                    "label": label,
+                    "contig_a": str(c1),
+                    "contig_b": str(c2),
+                    "reason": str(msg),
+                }
+            )
+            continue
+        rows.append(
+            {
+                "seq_idx": int(seq),
+                "contig": name,
+                "start": int(rel_offsets[0]),
+                "end": int(rel_offsets[1]),
+            }
+        )
+    return rows, unavailable
+
+
 async def run_with_bounds(
     seq_idx: int,
     range_str: str,
     sequences=None,
+    internal: bool = False,
 ) -> str:
     """
     Like `run`, but returns JSON: { bed: str, bounds: { contig, start, end } }.
     Bounds are the extracted interval for the selected genome (seq_idx), in contig-local coords.
     On failure returns ``{"error": "<message>"}`` instead of raising.
+
+    When ``internal`` is True, anchors on in-region MUMs (margins ≤ 0). Otherwise tries
+    outside flanks first and falls back to internal if bounding fails or the outside
+    extract crosses contig boundaries on the selected genome (e.g. full chromosomes).
     """
     global _LAST_EXTRACT
     _LAST_EXTRACT = None
@@ -609,21 +792,71 @@ async def run_with_bounds(
             range_str, contig_names[seq_idx], seq_lengths_multi[seq_idx]
         )
         idx, _ = await _get_index(seq_idx)
-        got, ranges, requested_bins, flank_bins = await _get_mums_expanding(
-            idx, coords, seq_idx
-        )
-        if got is None:
-            raise ValueError(
-                f"No bounding MUMs found for region {range_str!r} (bins {requested_bins})."
+
+        use_internal = bool(internal)
+        internal_fallback = False
+
+        mums = None
+        right_key = None
+        ranges = []
+        flank_bins = None
+        mum_bounds = None
+        other_coords = None
+        left_margin = right_margin = 0
+        mode = "outside"
+
+        if not use_internal:
+            try:
+                got, ranges, _requested_bins, flank_bins = await _get_mums_expanding(
+                    idx, coords, seq_idx
+                )
+                if got is None:
+                    raise ValueError(
+                        f"No bounding MUMs found for region {range_str!r}."
+                    )
+                mums, right_key = got
+                mum_bounds, other_coords = find_target_region(
+                    mums, coords, seq_idx, sequences, right_key=right_key
+                )
+                # Fail fast if outside flanks pull the query genome across contigs
+                # (common for full-chromosome / telomere-edge queries).
+                _selected_genome_local_bounds(
+                    other_coords,
+                    sequences,
+                    seq_idx,
+                    contig_names,
+                    seq_lengths_multi,
+                )
+                left_margin, right_margin = compute_margins(
+                    mums, coords, seq_idx, right_key=right_key
+                )
+                mode = "outside"
+            except (ValueError, AssertionError):
+                use_internal = True
+                internal_fallback = True
+                mums = None
+                ranges = []
+                flank_bins = None
+
+        if use_internal:
+            got, ranges, region_bins = await _get_mums_internal(idx, coords, seq_idx)
+            if got is None:
+                raise ValueError(
+                    f"No internal MUMs found for region spanning {coords[0]}-{coords[1]}."
+                )
+            flank_bins = region_bins
+            mums, right_key = got
+            mum_bounds, other_coords = find_target_region_internal(
+                mums, coords, seq_idx, sequences
             )
-        # Each element of `ranges` is a half-open [mum_start, mum_end) slice.
+            left_margin, right_margin = compute_margins_internal(
+                mums, coords, seq_idx
+            )
+            mode = "internal"
+
         mum_chunks = int(len(ranges))
         mums_sliced = int(sum(int(b) - int(a) for a, b in ranges))
 
-        mums, right_key = got
-        mum_bounds, other_coords = find_target_region(
-            mums, coords, seq_idx, sequences, right_key=right_key
-        )
         left_bin, right_bin = flank_bins
         bound_starts = (
             int(mums.start(mum_bounds[0], seq_idx)),
@@ -639,62 +872,17 @@ async def run_with_bounds(
             "left_bin": int(left_bin),
             "right_bin": int(right_bin),
             "bound_starts": bound_starts,
+            "mode": mode,
         }
-        rows = []
-        unavailable = []
-        _span_re = re.compile(
-            r"start and end coords are in different contigs:\s+(.+?)\s+and\s+(.+)$"
+        rows, unavailable = _build_extract_rows(
+            other_coords,
+            sequences,
+            contig_names,
+            seq_lengths_multi,
+            assembly_labels,
         )
-        for i, seq in enumerate(sequences):
-            try:
-                name, rel_offsets = sutils.convert_global_to_local_coords(
-                    other_coords[i][0],
-                    other_coords[i][1],
-                    contig_names[int(seq)],
-                    seq_lengths_multi[int(seq)],
-                )
-            except AssertionError as e:
-                msg = e.args[0] if e.args else str(e)
-                m = _span_re.search(str(msg))
-                c1, c2 = (m.group(1), m.group(2)) if m else ("", "")
-                label = _genome_label_for(int(seq), contig_names, assembly_labels)
-                unavailable.append(
-                    {
-                        "seq_idx": int(seq),
-                        "label": label,
-                        "contig_a": str(c1),
-                        "contig_b": str(c2),
-                        "reason": str(msg),
-                    }
-                )
-                continue
-            rows.append(
-                {
-                    "seq_idx": int(seq),
-                    "contig": name,
-                    "start": int(rel_offsets[0]),
-                    "end": int(rel_offsets[1]),
-                }
-            )
-
-        # other_coords is aligned with `sequences`; when sequences is default, index==seq_idx.
-        try:
-            self_i = sequences.index(seq_idx)
-        except ValueError:
-            self_i = 0
-        b0, b1 = other_coords[self_i]
-        try:
-            contig, rel = sutils.convert_global_to_local_coords(
-                b0, b1, contig_names[seq_idx], seq_lengths_multi[seq_idx]
-            )
-        except AssertionError as e:
-            # MUM-bounded interval spans contigs on the selected genome.
-            msg = e.args[0] if e.args else str(e)
-            raise ValueError(
-                f"Selected-genome region spans multiple contigs: {msg}"
-            ) from None
-        left_margin, right_margin = compute_margins(
-            mums, coords, seq_idx, right_key=right_key
+        contig, rel = _selected_genome_local_bounds(
+            other_coords, sequences, seq_idx, contig_names, seq_lengths_multi
         )
 
         return json.dumps(
@@ -704,6 +892,8 @@ async def run_with_bounds(
                 "margins": {"left": left_margin, "right": right_margin},
                 "unavailable": unavailable,
                 "mum_slices": {"chunks": mum_chunks, "mums": mums_sliced},
+                "mode": mode,
+                "internal_fallback": bool(internal_fallback),
             }
         )
     except (ValueError, AssertionError) as e:

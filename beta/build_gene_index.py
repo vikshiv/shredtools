@@ -52,13 +52,19 @@ def _infer_format(path: str, fmt: Optional[str]) -> str:
     if fmt:
         return fmt.lower()
     p = path.lower()
-    if p.endswith((".bed", ".bed.gz")):
+    # Strip a trailing .gz so both ``.gff3`` and ``.gff3.gz`` resolve the same way.
+    if p.endswith(".gz"):
+        p = p[: -len(".gz")]
+    if p.endswith(".bed"):
         return "bed"
-    if p.endswith((".gtf", ".gtf.gz")):
+    if p.endswith(".gtf"):
         return "gtf"
-    if p.endswith((".gff", ".gff.gz", ".gff3", ".gff3.gz")):
+    if p.endswith((".gff", ".gff3")):
         return "gff3"
-    raise SystemExit("Could not infer format; pass --format {bed,gtf,gff3}.")
+    raise SystemExit(
+        "Could not infer format; pass --format {bed,gtf,gff3} "
+        "(gzipped inputs like .gff3.gz / .gtf.gz / .bed.gz are supported)."
+    )
 
 
 def _parse_gtf_attrs(s: str) -> Dict[str, str]:

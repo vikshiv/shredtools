@@ -642,7 +642,8 @@
   <div id="viewQuery">
   <img class="logo" src="shredtools_logo.png" alt="Shredtools logo" />
   <p class="beta-banner" role="status">
-    <strong>Beta</strong> — interactive synteny. Stable site: <a href="../hprc/">shredtools/hprc</a>.
+    <strong>Beta</strong> — interactive synteny.
+    Stable site: <a id="crossSiteLink" href="../hprc/">shredtools/hprc</a>.
   </p>
   <h1 id="appTitle">Shredtools extract - HPRC (beta)</h1>
   <div class="row" id="customDatasetRemoveRow">
@@ -695,6 +696,10 @@
     <input type="number" id="start" value="0" min="0" step="1" disabled />
     <label for="end">End</label>
     <input type="number" id="end" value="1000" min="0" step="1" disabled />
+    <label id="fullContigWrap" class="hint" for="fullContig" title="Set start=0 and end=contig length (half-open). Uses internal MUMs when bounding flanks cross contig ends.">
+      <input type="checkbox" id="fullContig" disabled />
+      Full contig
+    </label>
   </div>
 
   <div class="row">
@@ -712,6 +717,10 @@
     <button type="button" id="plotBtn" disabled>Plot</button>
     <button type="button" id="fastaDownloadBtn" disabled>Build FASTA</button>
     <button type="button" id="fastaCancelBtn" hidden>Cancel</button>
+    <label id="internalWrap" class="hint" for="internal" title="Anchor on MUMs inside the query (no flanking sequence). Margins ≤ 0.">
+      <input type="checkbox" id="internal" />
+      Internal
+    </label>
     <label id="fastaGzipWrap" class="hint" for="fastaGzip">
       <input type="checkbox" id="fastaGzip" />
       gzip
@@ -730,6 +739,8 @@
         <li>After <strong>Build FASTA</strong>, click <strong>Save FASTA</strong> (or <strong>Save FASTA.gz</strong>) to download.</li>
         <li>FASTA download is available for HPRCr2 pangenomes only (<code>hprcv2_enhanced</code> / <code>hprcv2_merged</code>).</li>
         <li>The following assemblies are not available for downloading sequences: CN1, I002C, KOREF1, KSA001, and YAO (both haplotypes).</li>
+        <li>Check <strong>Full contig</strong> next to End to select the entire contig (0→length). Regions without usable bounding MUMs (including full chromosomes) auto-fall back to internal anchors.</li>
+        <li>Use <strong>Internal</strong> to force anchoring on multi-MUMs fully inside the query (no flanking sequence; margins ≤ 0).</li>
         <li>Use the <strong>gzip</strong> checkbox to shrink large multi-assembly extracts.</li>
         <li>Intervals in the <strong>Unavailable</strong> tab span multiple contigs and are omitted from FASTA output.</li>
         <li>Plotting currently works best for small regions (&lt; 2&nbsp;Mbp). To plot larger regions, use the Shredtools command line tool (<a href="https://github.com/vikshiv/shredtools">GitHub</a>).</li>

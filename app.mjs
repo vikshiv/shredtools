@@ -109,6 +109,39 @@ const $ = (id) => document.getElementById(id);
       else history.pushState(state, "", target);
     }
 
+    function isBetaSite() {
+      return /\/beta(\/|$)/.test(location.pathname) || /\/beta\//.test(String(import.meta.url));
+    }
+
+    /** Site root without trailing dataset route or `/beta` (e.g. ``/shredtools``). */
+    function siteRootPath() {
+      const parts = location.pathname.replace(/\/+$/, "").split("/").filter(Boolean);
+      if (TAB_BY_ROUTE[(parts[parts.length - 1] || "").toLowerCase()]) parts.pop();
+      if ((parts[parts.length - 1] || "").toLowerCase() === "beta") parts.pop();
+      return parts.length ? "/" + parts.join("/") : "";
+    }
+
+    /** Stable ↔ beta link for the *current* dataset route (not always HPRC). */
+    function updateCrossSiteLink(tabId = null) {
+      const el = $("crossSiteLink");
+      if (!el) return;
+      const route =
+        (tabId && ROUTE_BY_TAB[tabId]) ||
+        routeFromLocation() ||
+        ROUTE_BY_TAB[HUMAN_TAB_ID];
+      const qh = location.search + location.hash;
+      const root = siteRootPath();
+      if (isBetaSite()) {
+        el.href = `${root}/${route}/${qh}`.replace(/\/{2,}/g, "/");
+        el.textContent = `shredtools/${route}`;
+        el.title = `Open the stable extract UI for ${route}`;
+      } else {
+        el.href = `${root}/beta/${route}/${qh}`.replace(/\/{2,}/g, "/");
+        el.textContent = `Try the interactive synteny beta for ${route}`;
+        el.title = `Open the Canvas beta for ${route}`;
+      }
+    }
+
     function getTheme() {
       return localStorage.getItem(THEME_KEY) || "dark";
     }
@@ -409,7 +442,9 @@ base64.b64encode(data).decode()
     ];
     let activeTabId = HUMAN_TAB_ID;
     let lengthsUrlTouched = false;
-    let switchingTab = false;
+    /** Aborts the in-flight tab switch so a hung FTP fetch cannot lock the sidebar. */
+    let tabSwitchAbort = null;
+    let switchEpoch = 0;
     let emojiSelectReady = null;
     /** @type {Array<{e: string, n: string, g: string, q: string}>} */
     let emojiCatalog = [];
@@ -642,7 +677,7 @@ base64.b64encode(data).decode()
 
     function saveStoredCustomDatasets() {
       const payload = datasetTabs
-        .filter((t) => t.kind === "custom")
+        .filter((t) => t.kind === "custom" && !t.ephemeral)
         .map((t) => ({
           id: t.id,
           name: t.label,
@@ -767,12 +802,50 @@ base64.b64encode(data).decode()
       return null;
     }
 
-    async function registerCustomInPython(tab) {
-      const lengthsRes = await fetch(tab.lengthsUrl);
+    function isAbortError(e) {
+      return (
+        e?.name === "AbortError" ||
+        (typeof DOMException !== "undefined" &&
+          e instanceof DOMException &&
+          e.name === "AbortError")
+      );
+    }
+
+    /** fetch that honors an outer AbortSignal and a wall-clock timeout (FTP hangs). */
+    async function fetchAbortable(url, { signal, timeoutMs = 20000, ...rest } = {}) {
+      const ctrl = new AbortController();
+      const onOuter = () => ctrl.abort();
+      if (signal) {
+        if (signal.aborted) ctrl.abort();
+        else signal.addEventListener("abort", onOuter, { once: true });
+      }
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => ctrl.abort(), timeoutMs)
+          : null;
+      try {
+        return await fetch(url, { ...rest, signal: ctrl.signal });
+      } catch (e) {
+        if (isAbortError(e) && signal?.aborted) throw e;
+        if (isAbortError(e)) {
+          throw new Error(
+            `Timed out fetching ${url} after ${Math.round(timeoutMs / 1000)}s (host may be down).`
+          );
+        }
+        throw e;
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener("abort", onOuter);
+      }
+    }
+
+    async function registerCustomInPython(tab, signal) {
+      const lengthsRes = await fetchAbortable(tab.lengthsUrl, { signal });
       if (!lengthsRes.ok) {
         throw new Error(`Lengths fetch failed (HTTP ${lengthsRes.status}). Check URL and CORS.`);
       }
       const lengthsText = await lengthsRes.text();
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       tab.assemblyLabels = parseAssemblyLabelsFromLengths(lengthsText);
       const biUrl = tab.biUrl || deriveBiUrl(tab.bumblUrl);
       tab.biUrl = biUrl;
@@ -790,10 +863,16 @@ app.register_custom_pangenome(
     _lengths_text,
 )
       `);
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
 
-      try {
-        if (tab.annotationUrl) {
-          const aRes = await fetch(tab.annotationUrl);
+      // Annotations are optional: failure should not unload the index dataset.
+      tab.annotationJson = null;
+      if (tab.annotationUrl) {
+        try {
+          const aRes = await fetchAbortable(tab.annotationUrl, {
+            signal,
+            timeoutMs: 30000,
+          });
           if (!aRes.ok) {
             throw new Error(`Annotation fetch failed (HTTP ${aRes.status}).`);
           }
@@ -802,19 +881,14 @@ app.register_custom_pangenome(
             throw new Error("Annotation JSON must be an object of build → genes.");
           }
           tab.annotationJson = parsed;
-        } else {
-          tab.annotationJson = null;
-        }
-      } catch (e) {
-        try {
-          await pyodide.runPythonAsync(
-            `import app; app.unregister_custom_pangenome(${JSON.stringify(tab.pyKey)})`
+        } catch (e) {
+          if (isAbortError(e)) throw e;
+          console.warn("[shredtools] annotation load failed", e);
+          status(
+            "Dataset loaded without annotations.",
+            String(e?.message ?? e)
           );
-        } catch (_) {
-          /* ignore */
         }
-        tab.registered = false;
-        throw e;
       }
       tab.registered = true;
       tab.loadError = null;
@@ -839,6 +913,14 @@ app.register_custom_pangenome(
       $("contig").disabled = true;
       $("start").disabled = true;
       $("end").disabled = true;
+      if ($("fullContig")) {
+        $("fullContig").checked = false;
+        $("fullContig").disabled = true;
+      }
+      if ($("fullContig")) {
+        $("fullContig").checked = false;
+        $("fullContig").disabled = true;
+      }
       $("region").disabled = true;
       $("run").disabled = true;
       $("lucky").disabled = true;
@@ -849,37 +931,61 @@ app.register_custom_pangenome(
     }
 
     async function switchToTab(tabId, { fromPopstate = false } = {}) {
-      if (switchingTab) return;
+      // Cancel any in-flight switch (e.g. lengths fetch hung on dead FTP).
+      if (tabSwitchAbort) {
+        try {
+          tabSwitchAbort.abort();
+        } catch (_) {
+          /* ignore */
+        }
+      }
+      const abort = new AbortController();
+      tabSwitchAbort = abort;
+      const epoch = ++switchEpoch;
+      const stillThisSwitch = () => epoch === switchEpoch && !abort.signal.aborted;
+
       if (tabId === ADD_TAB_ID) {
         activeTabId = ADD_TAB_ID;
         renderSidebar();
         setMainView("add");
         $("addDatasetError").textContent = "";
+        if (tabSwitchAbort === abort) tabSwitchAbort = null;
         return;
       }
       const tab = datasetTabs.find((t) => t.id === tabId);
-      if (!tab) return;
-      switchingTab = true;
-      const prevPyKey = await getActivePangenomeKey();
+      if (!tab) {
+        if (tabSwitchAbort === abort) tabSwitchAbort = null;
+        return;
+      }
+
+      activeTabId = tab.id;
+      renderSidebar();
+      setMainView("query");
+      clearQueryResults();
+      setCustomRemoveVisible(tab.kind === "custom");
+      updateDocumentTitle(tab);
+      if (!fromPopstate && (tab.kind === "human" || tab.kind === "builtin")) {
+        updateBrowserRoute(tab.id);
+      }
+      updateCrossSiteLink(tab.id);
+
+      let prevPyKey = null;
       try {
-        activeTabId = tab.id;
-        renderSidebar();
-        setMainView("query");
-        clearQueryResults();
-        setCustomRemoveVisible(tab.kind === "custom");
-        updateDocumentTitle(tab);
-        if (!fromPopstate && (tab.kind === "human" || tab.kind === "builtin")) {
-          updateBrowserRoute(tab.id);
-        }
+        prevPyKey = await getActivePangenomeKey();
+        if (!stillThisSwitch()) return;
 
         if (tab.kind === "human") {
           setHumanUiChrome(true);
           resetHumanBuildOptions();
           $("pangenome").disabled = true;
-          const key = $("pangenome").value || "hprcv2_enhanced";
-          await loadPangenomeAndInitUI(key);
-          $("pangenome").disabled = false;
-          status("Ready.", "Human (HPRC)");
+          try {
+            const key = $("pangenome").value || "hprcv2_enhanced";
+            await loadPangenomeAndInitUI(key);
+            if (!stillThisSwitch()) return;
+            status("Ready.", "Human (HPRC)");
+          } finally {
+            if (stillThisSwitch()) $("pangenome").disabled = false;
+          }
           return;
         }
 
@@ -887,8 +993,9 @@ app.register_custom_pangenome(
         if (!tab.registered || !tab.assemblyLabels?.length) {
           status("Loading dataset…", tab.label);
           try {
-            await registerCustomInPython(tab);
+            await registerCustomInPython(tab, abort.signal);
           } catch (e) {
+            if (!stillThisSwitch() || isAbortError(e)) return;
             tab.loadError = String(e?.message ?? e);
             tab.registered = false;
             markQueryUiUnloaded("Dataset failed to load.");
@@ -896,6 +1003,7 @@ app.register_custom_pangenome(
             return;
           }
         }
+        if (!stillThisSwitch()) return;
         if (tab.loadError && !tab.registered) {
           markQueryUiUnloaded("Dataset failed to load.");
           status("Could not load dataset.", tab.loadError);
@@ -908,8 +1016,10 @@ app.register_custom_pangenome(
           setGeneUiVisible(false);
         }
         await setActivePangenomeKey(tab.pyKey);
+        if (!stillThisSwitch()) return;
         try {
           await initLengthsUI();
+          if (!stillThisSwitch()) return;
           if (tab.annotationJson) {
             setGeneUiVisible(true);
             $("geneQuery").value = "";
@@ -918,6 +1028,7 @@ app.register_custom_pangenome(
             setGeneUiVisible(false);
           }
         } catch (e) {
+          if (!stillThisSwitch() || isAbortError(e)) return;
           // Roll back Python so ACTIVE_PANGENOME cannot disagree with JS manifest.
           try {
             if (prevPyKey && prevPyKey !== tab.pyKey) await setActivePangenomeKey(prevPyKey);
@@ -927,38 +1038,127 @@ app.register_custom_pangenome(
           markQueryUiUnloaded("Dataset switch failed (see status).");
           throw e;
         }
+        if (!stillThisSwitch()) return;
         showFastaDownloadButton(false);
         status("Ready.", tab.label);
       } catch (e) {
+        if (!stillThisSwitch() || isAbortError(e)) return;
         status("Error", String(e?.message ?? e));
       } finally {
-        switchingTab = false;
+        if (tabSwitchAbort === abort) tabSwitchAbort = null;
       }
     }
 
-    async function addCustomDatasetFromForm({ name, bumblUrl, lengthsUrl, annotationUrl, emoji }) {
-      const id = `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-      const pyKey = id;
+    async function addCustomDatasetFromForm({
+      name,
+      bumblUrl,
+      lengthsUrl,
+      annotationUrl,
+      emoji,
+      biUrl = null,
+      persist = true,
+      id = null,
+    }) {
+      const tabId =
+        id || `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const pyKey = tabId;
       const tab = {
-        id,
+        id: tabId,
         kind: "custom",
         label: name,
         bumblUrl,
         lengthsUrl,
-        biUrl: deriveBiUrl(bumblUrl),
+        biUrl: biUrl || deriveBiUrl(bumblUrl),
         annotationUrl: annotationUrl || "",
         emoji: normalizeEmojiIcon(emoji || ""),
         pyKey,
         annotationJson: null,
         loadError: null,
         registered: false,
+        ephemeral: !persist,
       };
       status("Loading custom dataset…", name);
       await registerCustomInPython(tab);
+      // Replace prior ephemeral/local-launch tab with the same id if present.
+      datasetTabs = datasetTabs.filter((t) => t.id !== tabId);
       datasetTabs.push(tab);
-      saveStoredCustomDatasets();
+      if (persist) saveStoredCustomDatasets();
       renderSidebar();
       await switchToTab(tab.id);
+    }
+
+    /**
+     * Load dataset staged by ``serve_local.py``.
+     * Prefer ``/_local_data/launch.json`` (survives sticky preview URLs that drop
+     * query params). Query params still override when present.
+     */
+    async function loadLocalLaunchFromQuery() {
+      const sp = new URLSearchParams(location.search);
+      const toAbs = (u) => {
+        try {
+          return new URL(u, location.origin).href;
+        } catch {
+          return u;
+        }
+      };
+
+      let bumbl = String(sp.get("localBumbl") || "").trim();
+      let lengths = String(sp.get("localLengths") || "").trim();
+      let bi = String(sp.get("localBi") || "").trim();
+      let name = String(sp.get("localName") || "").trim();
+      let annotation = String(sp.get("localAnnotation") || "").trim();
+
+      // Fixed manifest written by serve_local.py (includes annotation path).
+      try {
+        const launchUrl = new URL(
+          `/_local_data/launch.json?v=${Date.now()}`,
+          location.origin
+        ).href;
+        const res = await fetch(launchUrl, { cache: "no-store" });
+        if (res.ok) {
+          const cfg = await res.json();
+          if (cfg && typeof cfg === "object") {
+            if (!bumbl && cfg.bumbl) bumbl = String(cfg.bumbl);
+            if (!lengths && cfg.lengths) lengths = String(cfg.lengths);
+            if (!bi && cfg.bi) bi = String(cfg.bi);
+            if (!name && cfg.name) name = String(cfg.name);
+            if (!annotation && cfg.annotation) annotation = String(cfg.annotation);
+          }
+        }
+      } catch (e) {
+        console.warn("[shredtools] launch.json not loaded", e);
+      }
+
+      if (!bumbl) return null;
+      lengths = lengths || defaultLengthsUrl(bumbl);
+      bi = bi || deriveBiUrl(bumbl);
+      name = name || "Local index";
+
+      // Last resort: staged convert writes <stem>.annotations.genes.json
+      if (!annotation) {
+        try {
+          const stem = bumbl.replace(/\.bumbl$/i, "").split("/").pop();
+          if (stem) {
+            const guess = `/_local_data/${stem}.annotations.genes.json`;
+            const probe = await fetch(guess, { method: "HEAD", cache: "no-store" });
+            if (probe.ok) annotation = guess;
+          }
+        } catch (_) {
+          /* ignore */
+        }
+      }
+
+      await addCustomDatasetFromForm({
+        name,
+        bumblUrl: toAbs(bumbl),
+        lengthsUrl: toAbs(lengths),
+        biUrl: toAbs(bi),
+        annotationUrl: annotation ? toAbs(annotation) : "",
+        emoji: "💾",
+        persist: false,
+        id: "local_launch",
+      });
+      return "local_launch";
     }
 
     async function removeActiveCustomDataset() {
@@ -1688,7 +1888,9 @@ import synteny_plot
     }
 
     function refreshRegionValidation() {
-      if (!manifest || $("start").disabled) return;
+      if (!manifest) return;
+      // Skip while lengths UI is still locked; Full contig locks start/end on purpose.
+      if ($("genome").disabled) return;
       const resolved = resolveIntervalInputs();
       const v = resolved.ok ? validateResolvedInterval() : resolved;
       const invalid = !v.ok;
@@ -1723,6 +1925,49 @@ import synteny_plot
       }
     }
 
+    function applyFullContigSelection() {
+      if (!$("fullContig")?.checked) return false;
+      if (!manifest) return false;
+      const seqIdx = parseInt($("genome").value, 10);
+      const contig = $("contig").value;
+      const L = contigLength(seqIdx, contig);
+      if (!(Number.isFinite(L) && L > 0)) return false;
+      suppressRegionSync = true;
+      try {
+        $("start").value = "0";
+        $("end").value = String(L);
+        $("start").disabled = true;
+        $("end").disabled = true;
+        const pretty = prettyContig(contig);
+        $("region").value = `${pretty}:0-${L}`;
+      } finally {
+        queueMicrotask(() => {
+          suppressRegionSync = false;
+        });
+      }
+      return true;
+    }
+
+    function syncFullContigCheckboxFromFields() {
+      const cb = $("fullContig");
+      if (!cb || cb.disabled) return;
+      if (!manifest) {
+        cb.checked = false;
+        return;
+      }
+      const seqIdx = parseInt($("genome").value, 10);
+      const contig = $("contig").value;
+      const L = contigLength(seqIdx, contig);
+      const s = Math.trunc(Number($("start").value));
+      const e = Math.trunc(Number($("end").value));
+      const isFull = Number.isFinite(L) && L > 0 && s === 0 && e === L;
+      if (cb.checked !== isFull) cb.checked = isFull;
+      if (cb.checked) {
+        $("start").disabled = true;
+        $("end").disabled = true;
+      }
+    }
+
     function maybeUpdateFieldsFromRegionLive() {
       if (suppressRegionSync) return;
       const txt = String($("region").value || "").trim();
@@ -1736,6 +1981,7 @@ import synteny_plot
         $("contig").value = contigWanted;
         $("start").value = String(parsed.start);
         $("end").value = String(parsed.end);
+        syncFullContigCheckboxFromFields();
       } finally {
         queueMicrotask(() => {
           suppressRegionSync = false;
@@ -1806,6 +2052,7 @@ import synteny_plot
       initSeqPicker();
       $("start").disabled = false;
       $("end").disabled = false;
+      if ($("fullContig")) $("fullContig").disabled = false;
       $("region").disabled = false;
       $("run").disabled = false;
       $("lucky").disabled = false;
@@ -2047,6 +2294,10 @@ import synteny_plot
       $("lucky").disabled = true;
       $("start").disabled = true;
       $("end").disabled = true;
+      if ($("fullContig")) {
+        $("fullContig").checked = false;
+        $("fullContig").disabled = true;
+      }
       $("region").disabled = true;
       lastRows = null;
       lastMeta = null;
@@ -2155,17 +2406,37 @@ await app.warm_index(${seqIdx})
     });
     $("contig").addEventListener("change", () => {
       clearGeneIfUserEdit();
-      updateRegionFromFields();
+      if ($("fullContig")?.checked) {
+        applyFullContigSelection();
+      } else {
+        updateRegionFromFields();
+      }
       refreshRegionValidation();
     });
     $("start").addEventListener("input", () => {
       clearGeneIfUserEdit();
+      if ($("fullContig")) $("fullContig").checked = false;
+      $("start").disabled = false;
+      $("end").disabled = false;
       updateRegionFromFields();
       refreshRegionValidation();
     });
     $("end").addEventListener("input", () => {
       clearGeneIfUserEdit();
+      if ($("fullContig")) $("fullContig").checked = false;
+      $("start").disabled = false;
+      $("end").disabled = false;
       updateRegionFromFields();
+      refreshRegionValidation();
+    });
+    $("fullContig")?.addEventListener("change", () => {
+      clearGeneIfUserEdit();
+      if ($("fullContig").checked) {
+        applyFullContigSelection();
+      } else {
+        $("start").disabled = false;
+        $("end").disabled = false;
+      }
       refreshRegionValidation();
     });
 
@@ -2260,8 +2531,13 @@ await app.warm_index(${seqIdx})
         status("Invalid interval.", v.error);
         return;
       }
-      const { seqIdx, contig, start, end } = v;
+      const { seqIdx, contig, start, end, contigLen } = v;
       const rangeStr = `${contig}:${start}-${end}`;
+      const isFullContig =
+        Boolean($("fullContig")?.checked) ||
+        (Number.isFinite(contigLen) && start === 0 && end === contigLen);
+      // Full contig / telomere-edge queries almost always need internal anchors.
+      const useInternal = Boolean($("internal")?.checked) || isFullContig;
       const epoch = beginStatus();
       const q0 = performance.now();
       statusAt(epoch, "Querying…", `HTTP Range reads to S3 (query ${secs(q0)})`);
@@ -2279,7 +2555,7 @@ await app.warm_index(${seqIdx})
         const resultJson = String(
           await pyodide.runPythonAsync(`
 import app
-await app.run_with_bounds(${seqIdx}, ${JSON.stringify(rangeStr)}, None)
+await app.run_with_bounds(${seqIdx}, ${JSON.stringify(rangeStr)}, None, ${useInternal ? "True" : "False"})
           `)
         );
         const result = JSON.parse(resultJson);
@@ -2314,6 +2590,13 @@ await app.run_with_bounds(${seqIdx}, ${JSON.stringify(rangeStr)}, None)
         }
         if (result.margins) {
           b.push(`Margins: left ${result.margins.left}, right ${result.margins.right}`);
+        }
+        if (result.internal_fallback) {
+          b.push(
+            "No bounding MUMs found; using an internal zoom region instead."
+          );
+        } else if (result.mode === "internal") {
+          b.push("Mode: internal");
         }
         $("bounds").textContent = b.join(" | ");
         statusAt(epoch, "Done.", `query ${secs(q0)}${mumSliceSummary ? ` | ${mumSliceSummary}` : ""}`);
@@ -2494,11 +2777,27 @@ _result
         renderSidebar();
         await restoreCustomDatasetsOnBoot();
         void ensureEmojiSelect();
-        if (!isRoutedPath()) {
+        const localTabId = await loadLocalLaunchFromQuery();
+        // Local launch owns the session — do not bounce the URL to /hprc (that
+        // was dropping query params like localAnnotation on some navigations).
+        if (!localTabId && !isRoutedPath()) {
           updateBrowserRoute(HUMAN_TAB_ID, { replace: true });
         }
-        const initialTabId = tabIdFromRoute(routeFromLocation());
+        const initialTabId =
+          localTabId || tabIdFromRoute(routeFromLocation());
         await switchToTab(initialTabId, { fromPopstate: true });
+        if (localTabId) {
+          const tab = datasetTabs.find((t) => t.id === localTabId);
+          const nBuilds = tab?.annotationJson
+            ? Object.keys(tab.annotationJson).length
+            : 0;
+          if (nBuilds) {
+            status(
+              "Ready.",
+              `Local index + annotations (${nBuilds} build${nBuilds === 1 ? "" : "s"})`
+            );
+          }
+        }
       } catch (e) {
         $("lengthsHint").textContent = "Could not load data/pangenome_lengths.json or init UI.";
         status("Error", String(e?.message ?? e));
