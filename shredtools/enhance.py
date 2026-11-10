@@ -80,6 +80,19 @@ def parse_arguments(args=None):
         ),
     )
     parser.add_argument(
+        "--outlier-mode",
+        dest="outlier_mode",
+        choices=("short", "two-sided"),
+        default="short",
+        help=(
+            "Which gap lengths count as outliers when --outlier-factor is set. "
+            "'short' (default): only gap < median - factor*MAD. 'two-sided': "
+            "also gap > median + factor*MAD (e.g. one assembly carries an "
+            "insertion/duplication that makes the shared sequence non-unique). "
+            "Outlier assemblies are left out of the gap-local MUM search."
+        ),
+    )
+    parser.add_argument(
         "--no-partial",
         dest="no_partial",
         action="store_true",
@@ -120,6 +133,10 @@ def parse_arguments(args=None):
 
     if args.outlier_factor is not None and args.outlier_factor < 0:
         print("--outlier-factor must be >= 0", file=sys.stderr)
+        sys.exit(1)
+
+    if args.outlier_mode != "short" and args.outlier_factor is None:
+        print("--outlier-mode requires --outlier-factor", file=sys.stderr)
         sys.exit(1)
 
     if args.no_partial and args.outlier_factor is not None:
@@ -285,11 +302,16 @@ def compute_gap_coords_and_lengths(mums, include_flanks=False, total_lens=None):
     return gaps, coords, gap_lengths
 
 
-def compute_outlier_mask(gap_lengths, outlier_factor=None):
+def compute_outlier_mask(gap_lengths, outlier_factor=None, mode="short"):
     """
-    Mark genomes that are *too small* for a gap vs per-gap median (med - outlier_factor*MAD).
+    Mark outlier genomes per gap vs the per-gap median and MAD (MAD floor 1).
+
+    mode="short":     gap < med - outlier_factor*MAD (too small).
+    mode="two-sided": also gap > med + outlier_factor*MAD (too large).
     Returns None when outlier_factor is None (no outlier detection).
     """
+    if mode not in ("short", "two-sided"):
+        raise ValueError(f"unknown outlier mode: {mode!r}")
     if outlier_factor is None:
         return None
     if gap_lengths.size == 0:
@@ -297,7 +319,11 @@ def compute_outlier_mask(gap_lengths, outlier_factor=None):
     med = np.median(gap_lengths, axis=1, keepdims=True)
     mad = np.median(np.abs(gap_lengths - med), axis=1, keepdims=True)
     mad = np.where(mad == 0, 1, mad)
-    return gap_lengths < (med - float(outlier_factor) * mad)
+    f = float(outlier_factor)
+    mask = gap_lengths < (med - f * mad)
+    if mode == "two-sided":
+        mask |= gap_lengths > (med + f * mad)
+    return mask
 
 
 def build_gap_work(gap_ids, coords, outlier_mask, num_seqs):
@@ -463,7 +489,15 @@ def main(args=None):
     print(f"Total MUM {kind} count: {len(gaps)}", file=sys.stderr)
     print(f"Gaps to enhance: {len(gap_ids)}", file=sys.stderr)
 
-    outlier_mask = compute_outlier_mask(gap_lengths, outlier_factor=args.outlier_factor)
+    outlier_mask = compute_outlier_mask(
+        gap_lengths, outlier_factor=args.outlier_factor, mode=args.outlier_mode
+    )
+    if outlier_mask is not None:
+        n_out = int(outlier_mask[gap_ids].any(axis=1).sum()) if gap_ids else 0
+        print(
+            f"Outlier mode {args.outlier_mode}: {n_out} of {len(gap_ids)} gaps drop >=1 assembly",
+            file=sys.stderr,
+        )
     work = build_gap_work(gap_ids, coords, outlier_mask, num_seqs)
 
     initargs = (

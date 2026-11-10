@@ -79,6 +79,42 @@ def test_enhance_no_partial_conflicts_with_outlier(tmp_path):
     assert exc.value.code == 1
 
 
+def test_outlier_mask_short_vs_two_sided():
+    import numpy as np
+
+    from shredtools.enhance import compute_outlier_mask
+
+    # one gap: stable ~1000 bp, one tiny (10) and one huge (5000) assembly
+    gl = np.array([[1000, 1001, 999, 1000, 1002, 10, 5000]])
+    assert compute_outlier_mask(gl, None) is None
+    short = compute_outlier_mask(gl, 5.0)
+    assert short.tolist() == [[False] * 5 + [True, False]]
+    assert compute_outlier_mask(gl, 5.0, mode="short").tolist() == short.tolist()
+    two = compute_outlier_mask(gl, 5.0, mode="two-sided")
+    assert two.tolist() == [[False] * 5 + [True, True]]
+    # all-equal gap (MAD 0 -> floor 1): nothing flagged either way
+    eq = np.array([[500, 500, 500, 500]])
+    assert not compute_outlier_mask(eq, 5.0, mode="two-sided").any()
+    with pytest.raises(ValueError):
+        compute_outlier_mask(gl, 5.0, mode="long")
+
+
+def test_enhance_outlier_mode_requires_factor(tmp_path):
+    from shredtools.enhance import parse_arguments
+
+    mum = tmp_path / "x.mums"
+    mum.write_text("")
+    lens = tmp_path / "x.lengths"
+    lens.write_text("")
+    base = [str(mum), "20", "-l", str(lens)]
+    with pytest.raises(SystemExit) as exc:
+        parse_arguments(base + ["--outlier-mode", "two-sided"])
+    assert exc.value.code == 1
+    args = parse_arguments(base + ["--outlier-factor", "5", "--outlier-mode", "two-sided"])
+    assert args.outlier_mode == "two-sided"
+    assert parse_arguments(base + ["--outlier-factor", "5"]).outlier_mode == "short"
+
+
 def test_enhance_gap_no_partial_skips_incomplete():
     from shredtools.enhance import enhance_gap
 
