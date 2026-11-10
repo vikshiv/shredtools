@@ -381,3 +381,28 @@ def test_fasta_from_extract_bed(
 def test_fasta_missing_bed(runner: ShredtoolsRunner, tmp_out):
     result = runner.run("fasta", str(tmp_out / "missing.bed"), "-o", str(tmp_out / "out"), check=False)
     assert result.returncode == 1
+
+
+def test_enhance_gap_first_assembly_dropped():
+    """Assembly 0 dropped (outlier): MUMs must still come back collinear."""
+    import random
+
+    from shredtools.enhance import enhance_gap
+
+    rng = random.Random(7)
+    base = "".join(rng.choice("ACGT") for _ in range(3000))
+
+    def mutate(s, seed):
+        r = random.Random(seed)
+        s = list(s)
+        for i in range(0, len(s), 97):
+            s[(i + r.randrange(97)) % len(s)] = r.choice("ACGT")
+        return "".join(s)
+
+    seqs = [mutate(base, k) for k in range(4)]
+    full = enhance_gap([(0, s) for s in seqs], min_match_len=10)
+    dropped = enhance_gap([None] + [(0, s) for s in seqs[1:]], min_match_len=10)
+    assert full is not None and dropped is not None
+    # dropping a genome can only merge/extend matches among the rest
+    assert int(dropped.lengths.sum()) >= 0.9 * int(full.lengths.sum())
+    assert (dropped.starts[:, 0] == -1).all()

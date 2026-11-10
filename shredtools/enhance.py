@@ -427,7 +427,10 @@ def enhance_gap(gap_seqs, min_match_len, no_partial=False):
         strands[j, present_idx] = match_strands
 
     mums = mutils.MUMdata.from_arrays(lengths, starts, strands)
-    mums.sort()
+    # Sort on a present assembly: an outlier-dropped column is all -1, and
+    # sorting on it leaves the rows unordered, so find_coll_blocks keeps
+    # almost nothing (e.g. when assembly 0 is the outlier).
+    mums.sort(ref_col=present_idx[0])
     strict_mums = mums[:, present_idx]
     blocks = mutils.find_coll_blocks(strict_mums)
     coll_mums = [i for s, e in blocks for i in range(s, e + 1)]
