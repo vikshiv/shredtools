@@ -187,6 +187,55 @@ def get_mum_ranges_flanks(index, coords):
 
     return ranges
 
+def complete_mums(mums, sequences):
+    """Drop partial MUMs (start == -1) that are missing from any of ``sequences``."""
+    present = (mums.starts[:, sequences] >= 0).all(axis=1)
+    return mums if present.all() else mums[present]
+
+
+def load_flank_mums(mum_file, idx, coords, seq_idx, sequences):
+    """
+    Load MUMs around ``coords`` that can anchor every one of ``sequences``, sorted on ``seq_idx``.
+
+    Normally just the flanking bins. If those only bound the query with partial MUMs,
+    keep stepping outward. Returns None if either side has no usable anchor.
+    """
+    ranges = get_mum_ranges_flanks(idx, coords)
+    if ranges is None:
+        return None
+    needed = sorted({seq_idx, *sequences})
+    parts = [complete_mums(sutils.parse_bumbl_range(mum_file, ranges), needed)]
+
+    def bounded(side):
+        for m in parts:
+            starts = m.starts[:, seq_idx]
+            ok = starts <= coords[0] if side < 0 else starts + m.lengths > coords[1]
+            if ok.any():
+                return True
+        return False
+
+    for side, edge in ((-1, coords[0]), (1, coords[1])):
+        b = int(idx.coord_to_bin(edge))
+        while not bounded(side):
+            b += side
+            if not 0 <= b <= int(idx.max_bin):
+                return None
+            b = idx.closest_nonzero_bin_left(b) if side < 0 else idx.closest_nonzero_bin_right(b)
+            if b is None:
+                return None
+            parts.append(complete_mums(sutils.parse_bumbl_range(mum_file, idx.get_bins(int(b))), needed))
+
+    mums = parts[0]
+    if len(parts) > 1:
+        mums = mutils.MUMdata.from_arrays(
+            np.concatenate([p.lengths for p in parts]),
+            np.vstack([p.starts for p in parts]),
+            np.vstack([p.strands for p in parts]),
+        )
+    mums.sort(seq_idx)
+    return mums
+
+
 def safe_convert_global_to_local_coords(
     global_start,
     global_end,
@@ -368,17 +417,21 @@ def main(args=None):
         idx = sutils.parse_index(args.bi, seq_idx=args.seq_idx)
         if args.internal:
             ranges = sutils.get_mum_ranges_region(idx, coords)
+            mums = None
+            if ranges is not None:
+                mums = complete_mums(
+                    sutils.parse_bumbl_range(args.mum_file, ranges),
+                    sorted({args.seq_idx, *args.sequences}),
+                )
+                mums.sort(args.seq_idx)
         else:
-            ranges = get_mum_ranges_flanks(idx, coords)
-        if ranges is None:
+            mums = load_flank_mums(args.mum_file, idx, coords, args.seq_idx, args.sequences)
+        if mums is None:
             print(
                 f"No bounding MUMs found for region {args.range}.",
                 file=sys.stderr,
             )
             raise SystemExit(1)
-
-        mums = sutils.parse_bumbl_range(args.mum_file, ranges)
-        mums.sort(args.seq_idx)
 
         if args.internal:
             mum_bounds, other_coords = find_target_region_internal(

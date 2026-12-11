@@ -155,3 +155,29 @@ def test_cli_plot_with_sequence_subset(runner, inverted_files, tmp_path):
     result = runner.run(*query, "-x", "0", "1", check=False)
     assert result.returncode == 1
     assert "included in -x" in result.stderr
+
+
+@pytest.fixture
+def partial_files(tmp_path, runner: ShredtoolsRunner):
+    """Two genomes; the MUMs nearest the query (starts 300 and 500) are missing from genome 1."""
+    rows = [(20, [s, s1], [True, True]) for s, s1 in
+            [(50, 50), (150, 150), (300, -1), (500, -1), (750, 650), (900, 800)]]
+    (tmp_path / "p.lengths").write_text(
+        "/data/a.fa * 1000\n/data/a.fa a 1000\n/data/b.fa * 900\n/data/b.fa b 900\n"
+    )
+    bumbl = tmp_path / "p.bumbl"
+    make_mums(rows).write_bums(str(bumbl))
+    runner.run_ok("index", str(bumbl), "-w", "100")
+    return bumbl
+
+
+def test_partial_mums_do_not_anchor_genomes_they_miss(runner, partial_files):
+    query = ["extract", str(partial_files), "-s", "0", "-r", "a:400-450"]
+    assert bed(runner.run_ok(*query)) == [("a", 150, 750, "/data/a.fa"), ("b", 150, 650, "/data/b.fa")]
+    # still the nearest anchors when only genomes that have them are asked for
+    assert bed(runner.run_ok(*query, "-x", "0")) == [("a", 300, 500, "/data/a.fa")]
+
+
+def test_partial_mums_internal(runner, partial_files):
+    result = runner.run_ok("extract", str(partial_files), "-s", "0", "-r", "a:100-800", "--internal")
+    assert bed(result) == [("a", 150, 770, "/data/a.fa"), ("b", 150, 670, "/data/b.fa")]
