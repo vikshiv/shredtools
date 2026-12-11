@@ -179,6 +179,41 @@ shredtools extract pangenome.coll.bumbl \
 > [!TIP]
 > A `lengths` file or `bumbl.bi` index can be passed in with `-l` or `-b` respectively, if not automatically detected with the same input prefix.
 
+### Tighten loose bounds (`--enhance`)
+
+Large margins mean the query is far from the nearest multi-MUMs, usually because its sequence is duplicated elsewhere (so it is not unique genome-wide) or missing from a few genomes. `--enhance` reruns Mumemto on only the gap(s) between multi-MUMs that hold a query edge, where a match just has to be unique within the gap, and reports the refined intervals in the original genome coordinates.
+
+```bash
+# IGKV6-21 in 15 T2T human genomes
+shredtools extract hprc_t2t.bumbl -s 0 -r CHM13#0#chr2:89168754-89169041 \
+  --enhance --omit-outliers -o igkv6-21
+```
+
+```
+left margin: 326982
+right margin: 74148
+enhance: round 1: margins 326982/74148 -> 0/0
+enhanced left margin: 0
+enhanced right margin: 0
+enhance: stopped because bounds are exact
+enhance: omitted 1 genome(s), original interval kept:
+  12 (HG002.pat.fa)
+```
+
+With `--enhance` the BED has a fifth column: `refined`, `omitted` (left out of the search; original interval kept) or `original` (nothing closer was found, so every row is the plain `extract` result).
+
+
+| Flag                    | Default | Description                                                                                                       |
+| ----------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `--omit-outliers [MAX]` | off     | If bounds stay loose, leave out up to `MAX` (10) genomes with an unusually short gap, shortest first, as few as needed |
+| `--rounds`              | `1`     | Maximum rounds; stops early when bounds are exact or stop improving                                               |
+| `--min-match-len`       | `20`    | Minimum local MUM length                                                                                          |
+| `--max-bases`           | `1e9`   | Skip a gap that needs more sequence than this, summed over genomes                                                 |
+| `--agc`                 | none    | Read sequence from an AGC archive instead of the FASTA paths in the `.lengths` file                                |
+
+
+The sequences must be available locally. If the paths in the `.lengths` file are not valid on your system, pass a corrected copy with `-l` or use `--agc`. To leave out particular genomes yourself, list the ones to keep with `-x`.
+
 ### More examples
 
 ```bash
@@ -208,7 +243,7 @@ Four tab-separated columns (0-based start, exclusive end):
 contig    start    end    /path/to/sequence.fa
 ```
 
-Paths come from the `.lengths` file.
+Paths come from the `.lengths` file. `--enhance` adds a fifth column (see [above](#tighten-loose-bounds---enhance)).
 
 **Fetch sequences**
 
