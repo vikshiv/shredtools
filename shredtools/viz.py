@@ -456,13 +456,12 @@ def run_extract_remake(args) -> str:
         raise SystemExit(f"Invalid --sequences (N={n_seqs})")
 
     bed_rows = parse_bed_intervals(args.bed)
-    # extract BED uses inclusive end (see extract_from_mums.extract_bed)
     windows_all = bed_to_global_intervals(
         bed_rows,
         contig_names,
         seq_lengths_multi,
         seq_paths,
-        half_open=False,
+        half_open=True,
         required_seqs=sequences,
     )
     windows = [windows_all[i] for i in sequences]  # type: ignore[index]

@@ -38,6 +38,32 @@ def parse_arguments(args=None):
         raise SystemExit(1)
     return args
 
+def anchor_position(mums, row, seq, offset, query_seq):
+    """
+    Global position in ``seq`` of the base ``offset`` bp into MUM ``row`` in ``query_seq``.
+
+    Where ``seq`` matches on the opposite strand to the query, left-to-right order is
+    reversed, so the offset counts back from the last base. ``offset`` may be -1 (the
+    base just before the MUM).
+    """
+    start = int(mums.starts[row, seq])
+    if bool(mums.strands[row, seq]) == bool(mums.strands[row, query_seq]):
+        return start + offset
+    return start + int(mums.lengths[row]) - 1 - offset
+
+
+def anchored_interval(mums, left, right, seq, query_seq):
+    """
+    Half-open global interval in ``seq`` between two anchors, each ``(row, offset)``.
+
+    Anchors name the first and last included base in query order; where ``seq`` is
+    inverted relative to the query they come out swapped, so order them here.
+    """
+    a = anchor_position(mums, left[0], seq, left[1], query_seq)
+    b = anchor_position(mums, right[0], seq, right[1], query_seq)
+    return min(a, b), max(a, b) + 1
+
+
 def find_target_region(coll_mums, coords, seq_idx, sequences):
     starts = coll_mums.starts
     ### bisect_right is correct for both edge cases of landing on the MUM boundary
@@ -50,21 +76,23 @@ def find_target_region(coll_mums, coords, seq_idx, sequences):
     ### outer edges of bounding region (both exclusive)
     left_bound = left_mum.starts[seq_idx] + left_mum.length - 1
     right_bound = right_mum.starts[seq_idx]
-    left_offset, right_offset = 0, 0
+    ### offsets of the first/last included base; -1 = stop just before the right MUM
+    left_offset, right_offset = 0, -1
     left_margin, right_margin = None, None
     if coords[0] < left_mum.starts[seq_idx] + left_mum.length:
-        left_offset = coords[0] - left_mum.starts[seq_idx]
+        left_offset = int(coords[0] - left_mum.starts[seq_idx])
         left_margin = 0
     else:
         left_margin = coords[0] - left_bound
     if coords[1] >= right_mum.starts[seq_idx]:
-        right_offset = coords[1] - right_mum.starts[seq_idx]
+        right_offset = int(coords[1] - right_mum.starts[seq_idx])
         right_margin = 0
     else:
         right_margin = right_bound - coords[1]
     print(f"left margin: {left_margin}", file=sys.stderr)
     print(f"right margin: {right_margin}", file=sys.stderr)
-    other_coords = [(starts[mum_bounds[0], i] + left_offset, starts[mum_bounds[1], i] + right_offset) for i in sequences]
+    left, right = (left_mum_idx, left_offset), (right_mum_idx, right_offset)
+    other_coords = [anchored_interval(coll_mums, left, right, i, seq_idx) for i in sequences]
     return mum_bounds, other_coords
 
 def find_target_region_internal(coll_mums, coords, seq_idx, sequences):
@@ -101,10 +129,8 @@ def find_target_region_internal(coll_mums, coords, seq_idx, sequences):
     right_margin = int(right_mum.starts[seq_idx] + right_mum.length - 1) - query_end
     print(f"left margin: {left_margin}", file=sys.stderr)
     print(f"right margin: {right_margin}", file=sys.stderr)
-    other_coords = [
-        (starts[mum_bounds[0], i] + left_offset, starts[mum_bounds[1], i] + right_offset)
-        for i in sequences
-    ]
+    left, right = (left_mum_idx, left_offset), (right_mum_idx, right_offset)
+    other_coords = [anchored_interval(coll_mums, left, right, i, seq_idx) for i in sequences]
     return mum_bounds, other_coords
 
 def get_mum_ranges_flanks(index, coords):
@@ -185,6 +211,7 @@ def safe_convert_global_to_local_coords(
 
 
 def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, other_coords, sequences):
+    """Write one BED row per sequence from half-open global intervals ``other_coords``."""
     paths = mutils.get_seq_paths(lengths_file)
     if output_prefix is None:
         bed_file = sys.stdout
@@ -194,7 +221,7 @@ def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, ot
         p = paths[i]
         converted = safe_convert_global_to_local_coords(
             other_coords[i][0],
-            other_coords[i][1],
+            other_coords[i][1] - 1,
             contig_names[i],
             seq_lengths_multi[i],
             on_fail_prefix="BED line",
@@ -203,7 +230,7 @@ def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, ot
         if converted is None:
             continue
         name, rel_offsets = converted
-        bed_file.write(f"{name}\t{rel_offsets[0]}\t{rel_offsets[1]}\t{p}\n")
+        bed_file.write(f"{name}\t{rel_offsets[0]}\t{rel_offsets[1] + 1}\t{p}\n")
     if output_prefix is not None:
         bed_file.close()
 
@@ -247,7 +274,7 @@ def query_window_contig_local(other_coords, seq_idx, sequences, contig_names, se
     q_row = sequences.index(seq_idx)
     contig, (local0, _) = sutils.convert_global_to_local_coords(
         other_coords[q_row][0],
-        other_coords[q_row][1],
+        other_coords[q_row][1] - 1,
         contig_names[seq_idx],
         seq_lengths_multi[seq_idx],
     )

@@ -262,7 +262,7 @@ def test_find_target_region_internal_indices_and_negative_margins():
             mums, (100, 200), 0, [0, 1]
         )
     assert mum_bounds == (1, 2)
-    assert other_coords == [(150, 194), (150, 194)]
+    assert other_coords == [(150, 195), (150, 195)]
     left, right = _parse_margins(buf.getvalue())
     assert left == -50
     assert right == -6
@@ -301,9 +301,9 @@ def test_extract_internal_vs_outside_cli(runner: ShredtoolsRunner, tiny_extract_
     assert i_left <= 0 and i_right <= 0
     assert outside.stdout.count("\t") >= 4
     assert internal.stdout.count("\t") >= 4
-    # Internal anchors are the in-region MUMs (150..194), tighter than outside flanks.
+    # Internal anchors are the in-region MUMs [150, 195), tighter than outside flanks.
     assert "150" in internal.stdout
-    assert "194" in internal.stdout
+    assert "\t195\t" in internal.stdout
 
 
 def test_extract_internal_empty_interior_fails(
