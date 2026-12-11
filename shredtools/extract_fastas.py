@@ -8,8 +8,7 @@ Without ``--agc``, each row is extracted with ``pysam`` (requires ``.fai`` next 
 reference FASTA). With ``--agc``, all regions are fetched in one ``agc getctg`` call.
 
 By default, each BED row becomes its own ``*_extract*.fa`` file. With ``--multi-fasta``,
-output is a single ``combined_extract.fa`` (AGC: keep ``getctg`` output; pysam: merge
-records in BED order).
+output is a single ``combined_extract.fa`` with records in BED order.
 """
 
 from __future__ import annotations
@@ -67,9 +66,9 @@ def _sanitize_filename(s: str, max_len: int = 200) -> str:
 
 
 def region_to_interval(contig: str, start: int, end: int) -> str:
-    """Return 1-based inclusive region string for agc getctg."""
-    lo, hi = start + 1, end
-    if lo < 1 or hi < lo:
+    """Region string for agc getctg, which takes 0-based coordinates with an inclusive end."""
+    lo, hi = start, end - 1
+    if lo < 0 or hi < lo:
         raise ValueError(f"invalid interval after conversion: {contig}:{lo}-{hi}")
     return f"{contig}:{lo}-{hi}"
 
@@ -161,6 +160,17 @@ def validate_agc_regions(
             seen_errors.add(err)
             errors.append(err)
     return errors
+
+
+def rewrite_agc_headers(path: str, rows: list[RegionLine]) -> None:
+    """Replace agc's 0-based region headers with the 1-based ones used for pysam output."""
+    tmp = path + ".tmp"
+    headers = iter(rows)
+    with open(path, encoding="utf-8") as f, open(tmp, "w", encoding="utf-8") as out:
+        for line in f:
+            row = next(headers, None) if line.startswith(">") else None
+            out.write(f"{fasta_header(row.contig, row.start, row.end)}\n" if row else line)
+    os.replace(tmp, path)
 
 
 def split_multifasta(combined_path: str, out_names: list[str], out_dir: str) -> None:
@@ -341,6 +351,7 @@ def run_agc_extract(
         print(f"{' '.join(cmd[:6])} ... failed: {err.strip()}", file=sys.stderr)
         raise SystemExit(1) from e
 
+    rewrite_agc_headers(combined_path, rows)
     if not multi_fasta:
         if verbose:
             print(f"Splitting {COMBINED_FASTA_NAME} into {len(out_names)} file(s)...", file=sys.stderr)
