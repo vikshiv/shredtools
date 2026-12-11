@@ -21,7 +21,7 @@ def parse_arguments(args=None):
     parser.add_argument("--plot", action="store_true", help="If set, generate a visualization of the extracted region using MUMs from MUM file.")
     parser.add_argument("--plot-full", action="store_true", help="If set, generate a visualization of the extracted region using all MUMs from MUM file.")
     parser.add_argument("--output", '-o', type=str, default=None, help="Output prefix for .bed and plot PDFs (BED to stdout if omitted)")
-    parser.add_argument("--sequences", '-x', type=int, nargs='*', default=None, help="One or more sequence indices to output BED for. By default, all sequences are included.")
+    parser.add_argument("--sequences", '-x', type=int, nargs='*', default=None, help="One or more sequence indices to output BED for. By default, all sequences are included. With --enhance, only these (and the query sequence) are searched.")
     parser.add_argument('--lengths','-l', dest='lens', help='Path or URL to lengths file (default: <stem>.lengths)')
     parser.add_argument('--bumblbi','-b', dest='bi', help='Path or URL to bumbl index (default: <mum_file>.bi)')
     parser.add_argument(
@@ -29,8 +29,36 @@ def parse_arguments(args=None):
         action="store_true",
         help="Anchor extract on nearest MUMs inside the query region (margins ≤ 0) instead of outward flanks.",
     )
-    
+    group = parser.add_argument_group(
+        "local enhancement",
+        "Tighten loose bounds by rerunning mumemto only on the gap(s) between multi-MUMs that hold a query edge, "
+        "where matches need not be unique genome-wide. Reads sequence from the FASTA paths in the lengths file, or "
+        "--agc. Adds a fifth BED column: refined, omitted (left out, original interval kept) or original.",
+    )
+    group.add_argument("--enhance", action="store_true", help="Look for local MUMs closer to the query edges if the margins are not 0/0.")
+    group.add_argument(
+        "--omit-outliers",
+        type=int,
+        nargs="?",
+        const=10,
+        default=0,
+        metavar="MAX",
+        help="If bounds stay loose, leave out up to MAX genomes (default when given: 10) with an unusually short gap, "
+        "shortest first, keeping only omissions that tighten the bounds. Off by default. The query genome is never omitted.",
+    )
+    group.add_argument("--rounds", type=int, default=1, help="Maximum enhancement rounds (default: 1). Stops early if bounds are exact or stop improving.")
+    group.add_argument("--min-match-len", type=int, default=20, help="Minimum local MUM length (default: 20).")
+    group.add_argument("--max-bases", type=float, default=1e9, help="Skip a gap needing more than this many bp of sequence over all genomes (default: 1e9).")
+    group.add_argument("--agc", metavar="PATH", help="Read sequence from this AGC archive instead of FASTA files.")
+    group.add_argument("--agc-bin", default="agc", help="agc executable (default: agc)")
+
     args = parser.parse_args(args)
+    if args.enhance and (args.internal or args.plot or args.plot_full):
+        parser.error("--enhance cannot be combined with --internal, --plot or --plot-full")
+    if not args.enhance and (args.omit_outliers or args.agc or args.rounds != 1):
+        parser.error("--omit-outliers, --rounds and --agc require --enhance")
+    if args.omit_outliers < 0 or args.rounds < 1 or args.min_match_len < 1:
+        parser.error("--omit-outliers must be >= 0; --rounds and --min-match-len must be >= 1")
     args.bi, args.lens = sutils.resolve_bumbl_sidecars(args.mum_file, args.bi, args.lens)
         
     if args.output is None and (args.plot_full or args.plot):
@@ -64,13 +92,18 @@ def anchored_interval(mums, left, right, seq, query_seq):
     return min(a, b), max(a, b) + 1
 
 
-def find_target_region(coll_mums, coords, seq_idx, sequences):
+def find_anchors(coll_mums, coords, seq_idx):
+    """
+    Nearest MUMs bounding the inclusive query ``coords`` on ``seq_idx`` (rows sorted on it).
+
+    Returns (left, right, margins): each anchor is ``(row, offset)`` of the first/last
+    included base, and a margin is 0 if that query edge falls inside its MUM.
+    """
     starts = coll_mums.starts
     ### bisect_right is correct for both edge cases of landing on the MUM boundary
     left_mum_idx = bisect_right(starts[:, seq_idx], coords[0]) - 1
     right_mum_idx = bisect_right(starts[:, seq_idx] + coll_mums.lengths, coords[1])
-    mum_bounds = (left_mum_idx, right_mum_idx)
-    left_mum, right_mum = coll_mums[mum_bounds[0]], coll_mums[mum_bounds[1]]
+    left_mum, right_mum = coll_mums[left_mum_idx], coll_mums[right_mum_idx]
     ### sanity check
     assert (coords[0] >= left_mum.starts[seq_idx]) and (coords[1] < right_mum.starts[seq_idx] + right_mum.length)
     ### outer edges of bounding region (both exclusive)
@@ -78,22 +111,25 @@ def find_target_region(coll_mums, coords, seq_idx, sequences):
     right_bound = right_mum.starts[seq_idx]
     ### offsets of the first/last included base; -1 = stop just before the right MUM
     left_offset, right_offset = 0, -1
-    left_margin, right_margin = None, None
-    if coords[0] < left_mum.starts[seq_idx] + left_mum.length:
+    if coords[0] <= left_bound:
         left_offset = int(coords[0] - left_mum.starts[seq_idx])
         left_margin = 0
     else:
-        left_margin = coords[0] - left_bound
-    if coords[1] >= right_mum.starts[seq_idx]:
-        right_offset = int(coords[1] - right_mum.starts[seq_idx])
+        left_margin = int(coords[0] - left_bound)
+    if coords[1] >= right_bound:
+        right_offset = int(coords[1] - right_bound)
         right_margin = 0
     else:
-        right_margin = right_bound - coords[1]
+        right_margin = int(right_bound - coords[1])
+    return (left_mum_idx, left_offset), (right_mum_idx, right_offset), (left_margin, right_margin)
+
+
+def find_target_region(coll_mums, coords, seq_idx, sequences):
+    left, right, (left_margin, right_margin) = find_anchors(coll_mums, coords, seq_idx)
     print(f"left margin: {left_margin}", file=sys.stderr)
     print(f"right margin: {right_margin}", file=sys.stderr)
-    left, right = (left_mum_idx, left_offset), (right_mum_idx, right_offset)
     other_coords = [anchored_interval(coll_mums, left, right, i, seq_idx) for i in sequences]
-    return mum_bounds, other_coords
+    return (left[0], right[0]), other_coords
 
 def find_target_region_internal(coll_mums, coords, seq_idx, sequences):
     """Nearest MUMs fully inside ``coords``; margins are ≤ 0 when anchors sit inside the query."""
@@ -193,6 +229,16 @@ def complete_mums(mums, sequences):
     return mums if present.all() else mums[present]
 
 
+def concat_mums(parts):
+    if len(parts) == 1:
+        return parts[0]
+    return mutils.MUMdata.from_arrays(
+        np.concatenate([p.lengths for p in parts]),
+        np.vstack([p.starts for p in parts]),
+        np.vstack([p.strands for p in parts]),
+    )
+
+
 def load_flank_mums(mum_file, idx, coords, seq_idx, sequences):
     """
     Load MUMs around ``coords`` that can anchor every one of ``sequences``, sorted on ``seq_idx``.
@@ -225,15 +271,33 @@ def load_flank_mums(mum_file, idx, coords, seq_idx, sequences):
                 return None
             parts.append(complete_mums(sutils.parse_bumbl_range(mum_file, idx.get_bins(int(b))), needed))
 
-    mums = parts[0]
-    if len(parts) > 1:
-        mums = mutils.MUMdata.from_arrays(
-            np.concatenate([p.lengths for p in parts]),
-            np.vstack([p.starts for p in parts]),
-            np.vstack([p.strands for p in parts]),
-        )
+    mums = concat_mums(parts)
     mums.sort(seq_idx)
     return mums
+
+
+def load_inner_mums(mum_file, idx, coords, seq_idx, sequences, mums):
+    """
+    Add to ``mums`` (from :func:`load_flank_mums`) the nearest bins inside the two anchors.
+
+    Flank bins can miss the MUM just inside a loose query edge when it is in another bin.
+    """
+    left, right, _ = find_anchors(mums, coords, seq_idx)
+    lo, hi = (int(idx.coord_to_bin(int(mums.starts[row, seq_idx]))) for row in (left[0], right[0]))
+    inner = set()
+    if lo + 1 < hi:
+        inner = {idx.closest_nonzero_bin_right(lo + 1), idx.closest_nonzero_bin_left(hi - 1)}
+    parts = [mums]
+    for b in inner:
+        if lo < b < hi:
+            rows = sutils.parse_bumbl_range(mum_file, idx.get_bins(int(b)))
+            rows = complete_mums(rows, sorted({seq_idx, *sequences}))
+            parts.append(rows[~np.isin(rows.starts[:, seq_idx], mums.starts[:, seq_idx])])
+    if len(parts) == 1:
+        return mums
+    merged = concat_mums(parts)
+    merged.sort(seq_idx)
+    return merged
 
 
 def safe_convert_global_to_local_coords(
@@ -259,8 +323,11 @@ def safe_convert_global_to_local_coords(
 
 
 
-def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, other_coords, sequences):
-    """Write one BED row per sequence; ``other_coords[k]`` is the half-open global interval in ``sequences[k]``."""
+def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, other_coords, sequences, status=None):
+    """Write one BED row per sequence; ``other_coords[k]`` is the half-open global interval in ``sequences[k]``.
+
+    ``status``, if given, is a label per row written as a fifth column.
+    """
     paths = mutils.get_seq_paths(lengths_file)
     if output_prefix is None:
         bed_file = sys.stdout
@@ -279,7 +346,8 @@ def extract_bed(output_prefix, lengths_file, contig_names, seq_lengths_multi, ot
         if converted is None:
             continue
         name, rel_offsets = converted
-        bed_file.write(f"{name}\t{rel_offsets[0]}\t{rel_offsets[1] + 1}\t{p}\n")
+        extra = f"\t{status[k]}" if status is not None else ""
+        bed_file.write(f"{name}\t{rel_offsets[0]}\t{rel_offsets[1] + 1}\t{p}{extra}\n")
     if output_prefix is not None:
         bed_file.close()
 
@@ -398,6 +466,55 @@ def plot_full_synteny(args, coords, mums, mum_bounds, other_coords, seq_idx, seq
     # print('saving plot to', os.path.join(args.output, 'extract_synteny.pdf'), file=sys.stderr)
     fig.savefig(args.output +'_full_synteny.pdf')
 
+def enhance_bounds(args, idx, mums, coords, other_coords, lens_path, contig_names, seq_lengths_multi):
+    """Run ``--enhance``; returns the intervals to report and a status label for each."""
+    from shredtools import refine
+
+    layout = refine.Layout(mutils.get_seq_paths(lens_path), contig_names, seq_lengths_multi)
+    mums = load_inner_mums(args.mum_file, idx, coords, args.seq_idx, args.sequences, mums)
+    try:
+        result = refine.refine(
+            mums,
+            coords,
+            args.seq_idx,
+            args.sequences,
+            layout,
+            refine.fetch_agc(args.agc, args.agc_bin) if args.agc else refine.fetch_fasta,
+            rounds=args.rounds,
+            max_omit=args.omit_outliers,
+            min_match_len=args.min_match_len,
+            max_bases=int(args.max_bases),
+        )
+    except refine.RefineError as e:
+        print(f"enhance: {e}", file=sys.stderr)
+        raise SystemExit(1) from e
+
+    if result.intervals is None:
+        if result.margins == (0, 0):
+            print("enhance: bounds are already exact; nothing to do", file=sys.stderr)
+        else:
+            print(f"enhance: no improvement ({result.reason}); reporting the original bounds", file=sys.stderr)
+        return other_coords, ["original"] * len(other_coords)
+
+    print(f"enhanced left margin: {result.margins[0]}", file=sys.stderr)
+    print(f"enhanced right margin: {result.margins[1]}", file=sys.stderr)
+    print(f"enhance: stopped because {result.reason}", file=sys.stderr)
+    if result.omitted:
+        print(f"enhance: omitted {len(result.omitted)} genome(s), original interval kept:", file=sys.stderr)
+        for i in result.omitted:
+            print(f"  {layout.name(i)}", file=sys.stderr)
+    if result.breakpoints:
+        print(
+            f"enhance: warning: {len(result.breakpoints)} genome(s) have a rearrangement between the two "
+            "anchors, so their interval may not cover the whole query:",
+            file=sys.stderr,
+        )
+        for i in result.breakpoints:
+            print(f"  {layout.name(i)}", file=sys.stderr)
+    coords_out = [new or old for new, old in zip(result.intervals, other_coords)]
+    return coords_out, ["refined" if new else "omitted" for new in result.intervals]
+
+
 def main(args=None):
     args = parse_arguments(args)
     with sutils.local_file(args.lens) as lens_path:
@@ -458,7 +575,12 @@ def main(args=None):
             )
         if args.plot_full:
             plot_full_synteny(args, coords, mums, mum_bounds, other_coords, args.seq_idx, args.sequences, seq_lengths)
-        extract_bed(args.output, lens_path, contig_names, seq_lengths_multi, other_coords, args.sequences)
+        status = None
+        if args.enhance:
+            other_coords, status = enhance_bounds(
+                args, idx, mums, coords, other_coords, lens_path, contig_names, seq_lengths_multi
+            )
+        extract_bed(args.output, lens_path, contig_names, seq_lengths_multi, other_coords, args.sequences, status)
     
 
 if __name__ == "__main__":

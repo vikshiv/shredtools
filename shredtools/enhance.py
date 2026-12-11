@@ -360,15 +360,15 @@ def _worker_init(
     }
 
 
-def _fetch_gap_intervals(coords_row, keep_mask):
-    """Return list length N: None or (global_g0, subseq) per assembly."""
-    ctx = _CTX
-    fastas = ctx["fastas"]
-    total_lens = ctx["total_lens_per_seq"]
-    seq_lengths_multi = ctx["seq_lengths_multi"]
-    contig_names = ctx["contig_names_per_seq"]
-    n = int(ctx["num_seqs"])
-    gap_seq = [None] * n
+def gap_contig_intervals(coords_row, keep_mask, contig_names, seq_lengths_multi, total_lens):
+    """
+    Locate a gap on each assembly's contigs.
+
+    Returns list length N: (contig, start, end) half-open, or None where the assembly is
+    not kept, the gap is empty or invalid, or its two ends are on different contigs.
+    """
+    n = len(total_lens)
+    intervals = [None] * n
     coords_row = np.asarray(coords_row, dtype=np.int64)
 
     for j in range(n):
@@ -386,11 +386,27 @@ def _fetch_gap_intervals(coords_row, keep_mask):
             )
         except AssertionError:
             continue
-        lo, hi_incl = int(rel[0]), int(rel[1])
-        subseq = fastas[j].fetch(cname, lo, hi_incl + 1)
-        if len(subseq) == 0:
+        intervals[j] = (cname, int(rel[0]), int(rel[1]) + 1)
+    return intervals
+
+
+def _fetch_gap_intervals(coords_row, keep_mask):
+    """Return list length N: None or (global_g0, subseq) per assembly."""
+    ctx = _CTX
+    intervals = gap_contig_intervals(
+        coords_row,
+        keep_mask,
+        ctx["contig_names_per_seq"],
+        ctx["seq_lengths_multi"],
+        ctx["total_lens_per_seq"],
+    )
+    gap_seq = [None] * len(intervals)
+    for j, interval in enumerate(intervals):
+        if interval is None:
             continue
-        gap_seq[j] = (g0, subseq)
+        subseq = ctx["fastas"][j].fetch(*interval)
+        if subseq:
+            gap_seq[j] = (int(coords_row[j][0]), subseq)
     return gap_seq
 
 
