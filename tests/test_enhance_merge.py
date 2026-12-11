@@ -76,3 +76,27 @@ def test_merge_mumdatas_faster_than_quadratic_add():
     # Stronger check when the quadratic path is measurably slow
     if t_add > 0.05:
         assert t_merge * 5 < t_add, f"merge={t_merge:.4f}s add={t_add:.4f}s"
+
+
+def test_enhance_gap_matches_stay_inside_the_gap():
+    """Sequences sharing their last bases: matches must not run past the end of the gap."""
+    import random
+
+    from shredtools.enhance import enhance_gap
+
+    rng = random.Random(3)
+
+    def dna(n):
+        return "".join(rng.choices("ACGT", k=n))
+
+    core, tail = dna(100), dna(200)
+    seqs = [dna(50) + core + dna(1) + tail, dna(70) + core + dna(3) + tail]
+    offsets = [1000, 5000]
+    mums = enhance_gap([(offsets[0], seqs[0]), None, (offsets[1], seqs[1])], 20)
+    assert len(mums) == 2
+    for length, starts in zip(mums.lengths, mums.starts):
+        a, b = int(starts[0]) - offsets[0], int(starts[2]) - offsets[1]
+        assert starts[1] == -1
+        assert b + length <= len(seqs[1])
+        assert seqs[0][a : a + int(length)] == seqs[1][b : b + int(length)]
+    assert int(mums.starts[-1, 0] + mums.lengths[-1]) == offsets[0] + len(seqs[0])

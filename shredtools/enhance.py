@@ -394,6 +394,21 @@ def _fetch_gap_intervals(coords_row, keep_mask):
     return gap_seq
 
 
+def clip_overrun(lengths, starts, strands, seq_ends, min_match_len):
+    """
+    Trim matches that mumemto extends past the end of the input sequences.
+
+    When every sequence ends with the same match, mumemto (<= 1.5.0) keeps extending it into
+    the reverse complements: starts are right but the length is too long. Returns the fixed
+    lengths and a mask of the matches to keep.
+    """
+    room = np.where(strands, seq_ends - starts, np.iinfo(np.int64).max).min(axis=1)
+    clipped = np.minimum(lengths.astype(np.int64), room)
+    # A '-' start is the far end of the match, so trimming would move it; drop those instead.
+    keep = (clipped >= min_match_len) & ((clipped == lengths) | strands.all(axis=1))
+    return clipped.astype(lengths.dtype), keep
+
+
 def enhance_gap(gap_seqs, min_match_len, no_partial=False):
     input_seqs = []
     present_idx = []
@@ -426,7 +441,11 @@ def enhance_gap(gap_seqs, min_match_len, no_partial=False):
         starts[j, present_idx] = offsets + present_offsets_a
         strands[j, present_idx] = match_strands
 
-    mums = mutils.MUMdata.from_arrays(lengths, starts, strands)
+    seq_ends = present_offsets_a + [len(s[0]) for s in input_seqs]
+    lengths, ok = clip_overrun(
+        lengths, starts[:, present_idx], strands[:, present_idx], seq_ends, int(min_match_len)
+    )
+    mums = mutils.MUMdata.from_arrays(lengths[ok], starts[ok], strands[ok])
     # Sort on a present assembly: an outlier-dropped column is all -1, and
     # sorting on it leaves the rows unordered, so find_coll_blocks keeps
     # almost nothing (e.g. when assembly 0 is the outlier).
