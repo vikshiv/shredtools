@@ -138,3 +138,20 @@ def test_cli_query_from_inverted_genome(runner, inverted_files):
     """Querying the inverted genome gives back the same three intervals."""
     result = runner.run_ok("extract", str(inverted_files), "-s", "1", "-r", "c1:375-690")
     assert [r[:3] for r in bed(result)] == [("c0", 310, 625), ("c1", 375, 690), ("c2", 310, 625)]
+
+
+@pytest.mark.parametrize("order", [["2"], ["1", "2"], ["2", "0"]])
+def test_cli_sequence_subset_matches_full_output(runner, inverted_files, order):
+    """-x selects (and orders) rows of the full output; it must not relabel them."""
+    query = ["extract", str(inverted_files), "-s", "0", "-r", "c0:310-625"]
+    full = bed(runner.run_ok(*query))
+    assert bed(runner.run_ok(*query, "-x", *order)) == [full[int(i)] for i in order]
+
+
+def test_cli_plot_with_sequence_subset(runner, inverted_files, tmp_path):
+    query = ["extract", str(inverted_files), "-s", "2", "-r", "c2:310-625", "--plot", "-o", str(tmp_path / "p")]
+    runner.run_ok(*query, "-x", "1", "2")
+    assert (tmp_path / "p_extract_synteny.pdf").is_file()
+    result = runner.run(*query, "-x", "0", "1", check=False)
+    assert result.returncode == 1
+    assert "included in -x" in result.stderr
