@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Synteny plot for shredtools-enhanced MUMs (globals + purple partial gap-fills).
 
+DEPRECATED for new use: prefer the packaged CLI
+
+    shredtools viz enhanced -m <prefix>.mums -l <prefix>.lengths -o out.png
+
+which calls mumemto>=1.5.0 helpers (``build_synteny_polygons`` / ``draw_synteny``)
+instead of this duplicated stack. Kept for reference / advanced untangle workflows
+not yet wrapped by ``shredtools viz``.
+
 Fork of mumemto untangle-branch viz_mums with:
   - global multi-MUMs as blue collinear blocks
   - partial MUMs (starts == -1) as purple collinear blocks on their present subset
