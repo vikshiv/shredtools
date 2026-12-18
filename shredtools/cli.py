@@ -63,11 +63,6 @@ COMMANDS: dict[str, tuple[str, str, str]] = {
         "main",
         "Subset to only multi-MUM rows contained in a query region from a specific assembly.",
     ),
-    "viz": (
-        "shredtools.viz",
-        "main",
-        "Synteny plots (enhanced / extract-remake / shred-remake) via mumemto>=1.5.0.",
-    ),
 }
 
 __version__ = "0.1.1"
