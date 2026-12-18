@@ -7,3 +7,23 @@ dist/
 build/
 .pytest_cache/
 .cursor/
+
+# AI-agent docs: never tracked (human docs in docs/ are tracked)
+CLAUDE.md
+CLAUDE.local.md
+*.claude.md
+AGENTS.md
+.claude/
+.cursor/
+docs/OPEN_ISSUES.md
+docs/issues/
+docs/archive/
+docs/ISSUE_*.md
+docs/TODO_*.md
+docs/HANDOFF*.md
+docs/PROMPT_*.md
+docs/STATUS_*.md
+docs/plan_*.md
+docs/*handoff*.md
+docs/*RESUME*.md
+**/STATUS_*.md

@@ -40,11 +40,11 @@ pip install -e .
 shredtools -h
 ```
 
-Install [mumemto](https://github.com/vikshiv/mumemto) `>=1.3.4` separately (Bioconda, or `git clone` + `pip install .` from source).
+Install [mumemto](https://github.com/vikshiv/mumemto) `>=1.4.2` separately (Bioconda, or `git clone` + `pip install .` from source).
 
 You can also run `python -m shredtools`.
 
-**Dependencies:** `numpy`, `pysam`, `tqdm`, and `mumemto >=1.3.4`
+**Dependencies:** `numpy`, `pysam`, `tqdm`, and `mumemto >=1.4.2`
 
 **Optional:** `matplotlib` (for `extract --plot` / `--plot-full`; included in the Bioconda package); `.fai` indexes beside reference FASTAs, or the `agc` tool (`fasta --agc`) for sequence extraction (can be installed via bioconda).
 
