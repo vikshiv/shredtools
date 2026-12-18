@@ -1261,7 +1261,9 @@ import synteny_plot
 
     function ensureMpl() {
       if (!mplReady) {
-        mplReady = pyodide.loadPackage(["matplotlib", "numpy"]);
+        // numpy comes in as a matplotlib dependency. Pyodide logs the full package list
+        // twice by default ("Loading …", then "Loaded …"), which reads as a double load.
+        mplReady = pyodide.loadPackage("matplotlib", { messageCallback: () => {} });
       }
       return mplReady;
     }
@@ -1969,6 +1971,23 @@ import synteny_plot
       showSyntenyReset(true);
     }
 
+    /** Explain a (nearly) empty plot when there are too few MUMs to draw visible synteny. */
+    function updateSparsePlotWarning(numMums) {
+      const el = $("syntenyWarning");
+      const n = Number(numMums);
+      el.hidden = n > 2;
+      if (el.hidden) {
+        el.textContent = "";
+        return;
+      }
+      const count = n === 0 ? "No multi-MUMs were" : n === 1 ? "Only 1 multi-MUM was" : `Only ${n} multi-MUMs were`;
+      el.textContent =
+        lastMeta?.mode === "internal"
+          ? `Warning: ${count} found inside this interval, so the synteny plot may look empty.`
+          : `Warning: ${count} found for this region: the markers flanking the interval, with none in between. ` +
+            "The extracted coordinates are still reported in the Table and BED tabs.";
+    }
+
     function setPlotLoading(on, text) {
       const wrap = $("plotLoading");
       wrap.classList.toggle("visible", !!on);
@@ -1978,6 +1997,7 @@ import synteny_plot
       if (on) {
         $("syntenyMain").classList.remove("visible");
         $("syntenyHint").hidden = true;
+        $("syntenyWarning").hidden = true;
       } else {
         $("syntenyHint").hidden = false;
       }
@@ -1985,6 +2005,7 @@ import synteny_plot
 
     function clearSyntenyPlot() {
       setPlotLoading(false);
+      $("syntenyWarning").hidden = true;
       showPlotDownload(false);
       showSyntenyReset(false);
       canvasHasData = false;
@@ -3463,6 +3484,7 @@ _result
         pushCanvasExtract(payload);
         $("syntenyHint").textContent =
           `Canvas: ${mumPayload.num_mums} MUMs → ${payload.nBlocks} ${payload.source} ribbons · ${canvasPlotSeqs.length} assemblies. Drag=extract · Alt-drag=pan · scroll · labels: multi-select/Delete/drag cluster · Reset=home.`;
+        updateSparsePlotWarning(mumPayload.num_mums);
         $("syntenyHint").hidden = false;
         status("Plot done.", `canvas ${secs(q0)} · ${payload.source}`);
       } catch (err) {

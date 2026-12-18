@@ -1238,7 +1238,9 @@ import synteny_plot
 
     function ensureMpl() {
       if (!mplReady) {
-        mplReady = pyodide.loadPackage(["matplotlib", "numpy"]);
+        // numpy comes in as a matplotlib dependency. Pyodide logs the full package list
+        // twice by default ("Loading …", then "Loaded …"), which reads as a double load.
+        mplReady = pyodide.loadPackage("matplotlib", { messageCallback: () => {} });
       }
       return mplReady;
     }
@@ -1328,6 +1330,23 @@ import synteny_plot
       return "synteny_extract.png";
     }
 
+    /** Explain a (nearly) empty plot when there are too few MUMs to draw visible synteny. */
+    function updateSparsePlotWarning(numMums) {
+      const el = $("syntenyWarning");
+      const n = Number(numMums);
+      el.hidden = n > 2;
+      if (el.hidden) {
+        el.textContent = "";
+        return;
+      }
+      const count = n === 0 ? "No multi-MUMs were" : n === 1 ? "Only 1 multi-MUM was" : `Only ${n} multi-MUMs were`;
+      el.textContent =
+        lastMeta?.mode === "internal"
+          ? `Warning: ${count} found inside this interval, so the synteny plot may look empty.`
+          : `Warning: ${count} found for this region: the markers flanking the interval, with none in between. ` +
+            "The extracted coordinates are still reported in the Table and BED tabs.";
+    }
+
     function setPlotLoading(on, text) {
       const wrap = $("plotLoading");
       wrap.classList.toggle("visible", !!on);
@@ -1337,6 +1356,7 @@ import synteny_plot
       if (on) {
         $("syntenyImg").classList.remove("visible");
         $("syntenyHint").hidden = true;
+        $("syntenyWarning").hidden = true;
       } else {
         $("syntenyHint").hidden = false;
       }
@@ -1344,6 +1364,7 @@ import synteny_plot
 
     function clearSyntenyPlot() {
       setPlotLoading(false);
+      $("syntenyWarning").hidden = true;
       showPlotDownload(false);
       const img = $("syntenyImg");
       img.removeAttribute("src");
@@ -2748,6 +2769,7 @@ _result
         showPlotDownload(true);
         $("syntenyHint").textContent =
           `Extract synteny: ${plotResult.n_mums} MUMs across ${plotResult.n_rows} assemblies.`;
+        updateSparsePlotWarning(plotResult.n_mums);
         $("syntenyHint").hidden = false;
         status("Plot done.", `render ${secs(q0)}`);
       } catch (err) {
